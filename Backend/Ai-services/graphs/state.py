@@ -1,8 +1,6 @@
 from typing import TypedDict
-
-class ChatState(TypedDict):
-    message : str 
-    response : str
+from langgraph.graph import MessagesState  # MessagesState provides a messages field with a message-append reducer.
+class ChatState(MessagesState):
     intent : str
 
 # State is the shared data structure that travels between different nodes in your graph.

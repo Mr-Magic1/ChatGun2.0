@@ -6,18 +6,18 @@ import operator
 from config import GOOGLE_API_KEY
 from graphs.state import ChatState
 
+from langchain_core.messages import AIMessage , HumanMessage
 from langgraph.graph import StateGraph , START , END
 
 
 llm = ChatGoogleGenerativeAI(
     model = "gemini-3.5-flash-lite" ,
     google_api_key=GOOGLE_API_KEY,
-    temperature = 0
 )
 
 
-def superVisor(state: ChatState) -> ChatState:
-
+async def superVisor(state: ChatState) -> ChatState:
+    userMessage = state['messages'][-1].content 
     prompt = f"""
     You are an intent classification system.
 
@@ -27,15 +27,13 @@ def superVisor(state: ChatState) -> ChatState:
     2. calculation: Mathematical and arithmetic calculations.
     3. unknown: Any task not supported by the current system.
 
-    User message: {state['message']}
+    User message: { userMessage }
 
     Return only one word: chat, calculation, unknown.
     """
 
-    result = llm.invoke(prompt)
-
+    result =await  llm.ainvoke(prompt)
     intent = result.text.strip().lower()
-
     print("Detected intent:", intent)
 
     if intent not in ["chat", "calculation", "unknown"]:
@@ -43,9 +41,16 @@ def superVisor(state: ChatState) -> ChatState:
 
     return {"intent": intent}
 
-def chatNode(state: ChatState) -> ChatState:
-    result = llm.invoke(state['message'])
-    return {"response": result.text}
+async def chatNode(state: ChatState) -> ChatState:
+    response = ""
+    async for chunk in llm.astream(state['messages']):
+        if (isinstance(chunk.content , str)):
+            response+=chunk.content 
+    return {
+        "messages": [
+            AIMessage(content=response)
+        ]
+    }
 
 allowed_operators = {
     ast.Add: operator.add,
@@ -98,14 +103,25 @@ def safe_calculate(expression):
 
 def calculator_node(state: ChatState):
     try:
-        result = safe_calculate(state["message"])
-        return { "response": f"Result: {result}"}
+        result = safe_calculate(state["messages"][-1].content)
+        response = f"Result: {result}"
+
     except Exception as e:
-        return { "response": f"Calculation error: {str(e)}"}
+        response = f"Calculation error: {str(e)}"
+
+    return {
+        "messages": [
+            AIMessage(content=response)
+        ]
+    }
 
 
 def fallBackNode(state : ChatState):
-    return {"response" : "Sorry this functionality has not been implmented yet"}
+    return {
+        "messages": [
+            AIMessage(content="Sorry there is no specific tool to answer your query")
+        ]
+    }
 
 def route_by_intent(state : ChatState):
     if (state['intent'] == "chat"):
@@ -129,4 +145,5 @@ graph.add_edge("chat" , END)
 graph.add_edge("calculation" , END)
 graph.add_edge("unknown" , END)
 
-chatbot = graph.compile()
+def build_chatbot(checkpointer):
+    return graph.compile(checkpointer=checkpointer)
