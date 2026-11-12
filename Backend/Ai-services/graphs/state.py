@@ -1,0 +1,33 @@
+from typing import TypedDict
+
+class ChatState(TypedDict):
+    message : str 
+    response : str
+    intent : str
+
+# State is the shared data structure that travels between different nodes in your graph.
+
+'''
+
+{
+    "message": "25 * 40 + 100",
+    "response": "",
+    "intent": ""
+}
+
+
+{
+    "message": "25 * 40 + 100",
+    "response": "",
+    "intent": "calculation"
+}
+
+
+{
+    "message": "25 * 40 + 100",
+    "response": "1100",
+    "intent": "calculation"
+}
+
+'''
+

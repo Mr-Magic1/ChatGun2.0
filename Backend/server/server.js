@@ -4,6 +4,7 @@ import dbConnect from "./config/db.js"
 import authRouter from "./routes/authRoutes.js"
 import cors from "cors"
 import cookieParser from "cookie-parser"
+import router from "./routes/testRoute.js"
 
 dotenv.config()
 const PORT = process.env.PORT
@@ -15,7 +16,7 @@ app.use(cors({
     origin : process.env.FRONTEND_URL,
     credentials:true
 }))
-app.use(cookieParser)
+app.use(cookieParser())
 
 dbConnect()
 
@@ -24,6 +25,7 @@ app.get("/" , (req , res)=>{
     return res.json({"status" :"OK"})
 })
 
+app.use("/api/AI" , router)
 app.use("/api/auth" , authRouter )
 
 app.listen(PORT , ()=>{
