@@ -11,6 +11,10 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 load_dotenv()
 
+from fastapi.responses import FileResponse
+from tools.docx_tool import generate_docx
+from tools.pdf_tool import generate_pdf
+from tools.ppt_tool import generate_pptx
 
 # 1. Application lifespan
 @asynccontextmanager
@@ -108,3 +112,51 @@ async def chatStream(request: ChatRequest):
             status_code=500,
             detail=str(e)
         )
+
+class SlideInput(BaseModel):
+    title: str
+    bullets: list[str]
+
+class PPTXRequest(BaseModel):
+    title: str
+    slides: list[SlideInput] = Field(min_length=1)
+
+
+class DocumentRequest(BaseModel):
+    title: str
+    content: str = Field(min_length=1)
+
+@app.post("/generate/pptx")
+async def create_pptx(request: PPTXRequest):
+    path = generate_pptx(
+        request.title,
+        [slide.model_dump() for slide in request.slides]
+    )
+
+    return FileResponse(
+        path,
+        filename="presentation.pptx",
+        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    )
+
+
+@app.post("/generate/pdf")
+async def create_pdf(request: DocumentRequest):
+    path = generate_pdf(request.title, request.content)
+
+    return FileResponse(
+        path,
+        filename="document.pdf",
+        media_type="application/pdf"
+    )
+
+
+@app.post("/generate/docx")
+async def create_docx(request: DocumentRequest):
+    path = generate_docx(request.title, request.content)
+
+    return FileResponse(
+        path,
+        filename="document.docx",
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )

@@ -43,9 +43,10 @@ async def superVisor(state: ChatState) -> ChatState:
 
 async def chatNode(state: ChatState) -> ChatState:
     response = ""
+
     async for chunk in llm.astream(state['messages']):
-        if (isinstance(chunk.content , str)):
-            response+=chunk.content 
+        response += chunk.text
+
     return {
         "messages": [
             AIMessage(content=response)

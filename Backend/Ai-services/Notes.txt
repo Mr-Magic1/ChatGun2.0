@@ -1,0 +1,8 @@
+ReportLab provides functionality for:
+- Creating PDFs.
+- Adding headings and paragraphs.
+- Adding tables and images.
+- Page numbers and headers.
+- Custom fonts and styling.
+
+
