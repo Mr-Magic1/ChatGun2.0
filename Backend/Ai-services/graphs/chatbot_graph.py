@@ -8,7 +8,7 @@ from graphs.state import ChatState
 
 from langchain_core.messages import AIMessage , HumanMessage
 from langgraph.graph import StateGraph , START , END
-
+from graphs.document_node import document_node
 
 llm = ChatGoogleGenerativeAI(
     model = "gemini-3.5-flash-lite" ,
@@ -19,24 +19,33 @@ llm = ChatGoogleGenerativeAI(
 async def superVisor(state: ChatState) -> ChatState:
     userMessage = state['messages'][-1].content 
     prompt = f"""
-    You are an intent classification system.
+    Classify the user's request into exactly one category:
 
-    Classify the user's message into exactly one category:
+    1. chat
+    Normal conversation and questions.
 
-    1. chat: General questions, explanations, conversations.
-    2. calculation: Mathematical and arithmetic calculations.
-    3. unknown: Any task not supported by the current system.
+    2. calculation
+    Mathematical calculations and arithmetic expressions.
 
-    User message: { userMessage }
+    3. document
+    Requests to create or generate PDF, PPTX,
+    PowerPoint, DOCX, Word documents, reports,
+    presentations, or similar files.
 
-    Return only one word: chat, calculation, unknown.
+    4. unknown
+    Requests that do not fit the categories.
+
+    Return ONLY one word:
+    chat, calculation, document, or unknown.
+
+    User request: {userMessage}
     """
 
     result =await  llm.ainvoke(prompt)
     intent = result.text.strip().lower()
     print("Detected intent:", intent)
 
-    if intent not in ["chat", "calculation", "unknown"]:
+    if intent not in ["chat", "calculation","document", "unknown"]:
         intent = "unknown"
 
     return {"intent": intent}
@@ -124,13 +133,19 @@ def fallBackNode(state : ChatState):
         ]
     }
 
-def route_by_intent(state : ChatState):
-    if (state['intent'] == "chat"):
+def route_intent(state: ChatState):
+    intent = state["intent"]
+
+    if intent == "chat":
         return "chat"
-    elif (state['intent']=="calculation"):
+
+    elif intent == "calculation":
         return "calculation"
-    else:
-        return "unknown"
+
+    elif intent == "document":
+        return "document"
+
+    return "unknown"
 
 graph = StateGraph(ChatState)
 
@@ -138,13 +153,14 @@ graph.add_node("supervisor" , superVisor)
 graph.add_node("chat" , chatNode)
 graph.add_node("calculation" , calculator_node)
 graph.add_node("unknown" , fallBackNode)
+graph.add_node("document", document_node)
 
 graph.add_edge(START , "supervisor")
-graph.add_conditional_edges("supervisor" , route_by_intent , {"chat":"chat" , "calculation":"calculation" ,"unknown":"unknown" } )
+graph.add_conditional_edges("supervisor" , route_intent , {"chat":"chat" , "calculation":"calculation" ,"unknown":"unknown" ,"document":"document"} )
 
 graph.add_edge("chat" , END)
 graph.add_edge("calculation" , END)
 graph.add_edge("unknown" , END)
-
+graph.add_edge("document",END)
 def build_chatbot(checkpointer):
     return graph.compile(checkpointer=checkpointer)

@@ -1,7 +1,9 @@
 
 from contextlib import asynccontextmanager
 
+from pathlib import Path
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
@@ -11,10 +13,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 load_dotenv()
 
-from fastapi.responses import FileResponse
-from tools.docx_tool import generate_docx
-from tools.pdf_tool import generate_pdf
-from tools.ppt_tool import generate_pptx
+GENERATED_DIR = Path(__file__).resolve().parents[1] / "generated_files"
 
 # 1. Application lifespan
 @asynccontextmanager
@@ -61,12 +60,20 @@ async def chat(request: ChatRequest):
             },
             config=config
         )
+        file_path = result.get("file_path")
 
+        file_url = (
+            f"/files/{Path(file_path).name}"
+            if file_path
+            else None
+        )
         return {
             "success": True,
             "response": result["messages"][-1].content,
             "thread_id": request.thread_id,
-            "intent": result["intent"]
+            "intent": result["intent"],
+            "file_type": result.get("file_type"),
+            "file_url": file_url
         }
 
     except Exception as e:
@@ -113,50 +120,32 @@ async def chatStream(request: ChatRequest):
             detail=str(e)
         )
 
-class SlideInput(BaseModel):
-    title: str
-    bullets: list[str]
 
-class PPTXRequest(BaseModel):
-    title: str
-    slides: list[SlideInput] = Field(min_length=1)
+@app.get("/files/{filename}")
+async def download_file(filename: str):
 
+    # Prevent directory traversal
+    if Path(filename).name != filename:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid filename"
+        )
 
-class DocumentRequest(BaseModel):
-    title: str
-    content: str = Field(min_length=1)
+    path = GENERATED_DIR / filename
 
-@app.post("/generate/pptx")
-async def create_pptx(request: PPTXRequest):
-    path = generate_pptx(
-        request.title,
-        [slide.model_dump() for slide in request.slides]
-    )
+    if not path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="File not found"
+        )
 
-    return FileResponse(
-        path,
-        filename="presentation.pptx",
-        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation"
-    )
-
-
-@app.post("/generate/pdf")
-async def create_pdf(request: DocumentRequest):
-    path = generate_pdf(request.title, request.content)
+    if path.suffix.lower() not in [".pdf", ".pptx", ".docx"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file type"
+        )
 
     return FileResponse(
         path,
-        filename="document.pdf",
-        media_type="application/pdf"
-    )
-
-
-@app.post("/generate/docx")
-async def create_docx(request: DocumentRequest):
-    path = generate_docx(request.title, request.content)
-
-    return FileResponse(
-        path,
-        filename="document.docx",
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        filename=filename
     )
