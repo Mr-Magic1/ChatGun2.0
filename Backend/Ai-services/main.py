@@ -13,7 +13,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 load_dotenv()
 
-GENERATED_DIR = Path(__file__).resolve().parents[1] / "generated_files"
+GENERATED_DIR = (Path(__file__).resolve().parent / "generated_files")
 
 # 1. Application lifespan
 @asynccontextmanager
@@ -120,6 +120,12 @@ async def chatStream(request: ChatRequest):
             detail=str(e)
         )
 
+media_types = {
+    ".pdf": "application/pdf",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".png": "image/png"
+}
 
 @app.get("/files/{filename}")
 async def download_file(filename: str):
@@ -130,22 +136,25 @@ async def download_file(filename: str):
             status_code=400,
             detail="Invalid filename"
         )
-
+    print("generated DIR = ", GENERATED_DIR)
     path = GENERATED_DIR / filename
-
+    print("Path  = ", path)
     if not path.is_file():
         raise HTTPException(
             status_code=404,
             detail="File not found"
         )
 
-    if path.suffix.lower() not in [".pdf", ".pptx", ".docx"]:
+    if path.suffix.lower() not in [".pdf", ".pptx", ".docx" , ".png"]:
         raise HTTPException(
             status_code=400,
             detail="Unsupported file type"
         )
 
+
+
     return FileResponse(
         path,
-        filename=filename
+        filename=filename,
+        media_type=media_types[path.suffix.lower()]
     )

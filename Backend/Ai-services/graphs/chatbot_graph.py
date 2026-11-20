@@ -8,8 +8,7 @@ from graphs.state import ChatState
 
 from langchain_core.messages import AIMessage , HumanMessage
 from langgraph.graph import StateGraph , START , END
-from graphs.document_node import document_node
-
+from graphs.document_node import document_node , imageNode
 llm = ChatGoogleGenerativeAI(
     model = "gemini-3.5-flash-lite" ,
     google_api_key=GOOGLE_API_KEY,
@@ -32,11 +31,14 @@ async def superVisor(state: ChatState) -> ChatState:
     PowerPoint, DOCX, Word documents, reports,
     presentations, or similar files.
 
-    4. unknown
+    4. image
+    Generating or Creating a new image , arts , illustration 
+
+    5. unknown
     Requests that do not fit the categories.
 
     Return ONLY one word:
-    chat, calculation, document, or unknown.
+    chat, calculation, document, image , or unknown.
 
     User request: {userMessage}
     """
@@ -45,7 +47,7 @@ async def superVisor(state: ChatState) -> ChatState:
     intent = result.text.strip().lower()
     print("Detected intent:", intent)
 
-    if intent not in ["chat", "calculation","document", "unknown"]:
+    if intent not in ["chat", "calculation","document","image", "unknown"]:
         intent = "unknown"
 
     return {"intent": intent}
@@ -111,6 +113,7 @@ def safe_calculate(expression):
     return calculate(tree)
 
 
+
 def calculator_node(state: ChatState):
     try:
         result = safe_calculate(state["messages"][-1].content)
@@ -145,6 +148,9 @@ def route_intent(state: ChatState):
     elif intent == "document":
         return "document"
 
+    elif intent == "image":
+        return "image"
+
     return "unknown"
 
 graph = StateGraph(ChatState)
@@ -154,13 +160,14 @@ graph.add_node("chat" , chatNode)
 graph.add_node("calculation" , calculator_node)
 graph.add_node("unknown" , fallBackNode)
 graph.add_node("document", document_node)
-
+graph.add_node("image",imageNode)
 graph.add_edge(START , "supervisor")
-graph.add_conditional_edges("supervisor" , route_intent , {"chat":"chat" , "calculation":"calculation" ,"unknown":"unknown" ,"document":"document"} )
+graph.add_conditional_edges("supervisor" , route_intent , {"chat":"chat" , "calculation":"calculation" ,"unknown":"unknown" ,"document":"document" , "image":"image"} )
 
 graph.add_edge("chat" , END)
 graph.add_edge("calculation" , END)
 graph.add_edge("unknown" , END)
 graph.add_edge("document",END)
+graph.add_edge("image",END)
 def build_chatbot(checkpointer):
     return graph.compile(checkpointer=checkpointer)

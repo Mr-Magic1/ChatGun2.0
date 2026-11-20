@@ -6,3 +6,16 @@ ReportLab provides functionality for:
 - Custom fonts and styling.
 
 
+------------------------------------------------------------------------------------------------------------
+5. Important pathlib methods
+Method	Meaning
+Path(__file__) =	Path of current Python file
+.resolve() =	Get absolute normalized path
+.parent =	Get parent directory
+.name =	Get filename
+.suffix =	Get file extension
+.exists() =	Check whether path exists
+.is_file() =	Check whether it is a file
+.mkdir() =	Create directory
+.glob("*") =	List matching directory entries
+

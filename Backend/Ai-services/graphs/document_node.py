@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from tools.docx_tool import generate_docx
 from tools.pdf_tool import generate_pdf
 from tools.ppt_tool import generate_pptx
-
+from tools.image_generator import generate_image
 from config import GOOGLE_API_KEY
 
 
@@ -77,4 +77,15 @@ async def document_node(state : ChatState) -> ChatState:
         "file_type": plan.file_type
     }
 
-    
+async def imageNode(state : ChatState) -> ChatState:
+    user_prompt = state['messages'][-1].content
+    image_path = await generate_image(user_prompt)
+    return {
+    "messages": [
+        AIMessage(
+            content="Your image has been generated successfully."
+        )
+    ],
+    "file_path": str(image_path),
+    "file_type": "png"
+    }
