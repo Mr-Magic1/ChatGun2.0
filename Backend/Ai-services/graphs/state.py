@@ -4,6 +4,7 @@ class ChatState(MessagesState):
     intent : str
     file_path : str | None
     file_type : str | None
+    file_id: str | None
 
 # State is the shared data structure that travels between different nodes in your graph.
 
