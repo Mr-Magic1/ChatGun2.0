@@ -1,8 +1,9 @@
 
 from contextlib import asynccontextmanager
-
 from pathlib import Path
+from uuid import uuid4
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -10,7 +11,15 @@ from dotenv import load_dotenv
 
 from graphs.chatbot_graph import build_chatbot
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-from services.file_registry import get_all_files, get_file , delete_file_record
+from services.chat_history import (
+    add_message,
+    create_or_touch_thread,
+    delete_thread,
+    get_thread_with_messages,
+    list_threads,
+    rename_thread,
+)
+from services.file_registry import get_all_files, get_file, delete_file_record
 
 load_dotenv()
 
@@ -34,10 +43,27 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# 3. Request model
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# 3. Request models
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=10000)
     thread_id: str = Field(min_length=1, max_length=200)
+
+
+class CreateThreadRequest(BaseModel):
+    thread_id: str | None = Field(default=None, min_length=1, max_length=200)
+    title: str | None = Field(default=None, max_length=120)
+
+
+class RenameThreadRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
 
 # 4. Root endpoint
 @app.get("/")
@@ -51,7 +77,7 @@ async def root():
 # 5. Normal chat endpoint
 @app.post("/chat")
 async def chat(request: ChatRequest):
-    config = { "configurable": { "thread_id": request.thread_id } }
+    config = {"configurable": {"thread_id": request.thread_id}}
     try:
         result = await app.state.chatbot.ainvoke(
             {
@@ -71,13 +97,31 @@ async def chat(request: ChatRequest):
             if file_path
             else None
         )
+        response_text = _extract_text(result["messages"][-1].content)
+        intent = result["intent"]
+        file_type = result.get("file_type")
+        file_id = result.get("file_id")
+
+        thread = create_or_touch_thread(request.thread_id, seed_text=request.message)
+        add_message(request.thread_id, "user", request.message)
+        add_message(
+            request.thread_id,
+            "assistant",
+            response_text,
+            intent=intent,
+            file_type=file_type,
+            file_id=file_id,
+            file_url=file_url,
+        )
+
         return {
             "success": True,
-            "response": result["messages"][-1].content,
+            "response": response_text,
             "thread_id": request.thread_id,
-            "intent": result["intent"],
-            "file_type": result.get("file_type"),
-            "file_id": result.get("file_id"),
+            "thread_title": thread["title"],
+            "intent": intent,
+            "file_type": file_type,
+            "file_id": file_id,
             "file_url": file_url
         }
 
@@ -107,6 +151,7 @@ async def chatStream(request: ChatRequest):
     config = {"configurable": {"thread_id": request.thread_id}}
 
     async def generate():
+        collected = []
         async for mode, payload in app.state.chatbot.astream(
             {
                 "messages": [
@@ -125,6 +170,7 @@ async def chatStream(request: ChatRequest):
                     continue
                 text = _extract_text(chunk.content)
                 if text:
+                    collected.append(text)
                     yield text
             elif mode == "updates":
                 for node_name in ("calculation", "document", "image", "unknown"):
@@ -132,7 +178,14 @@ async def chatStream(request: ChatRequest):
                     if node_update and node_update.get("messages"):
                         text = _extract_text(node_update["messages"][-1].content)
                         if text:
+                            collected.append(text)
                             yield text
+
+        full_response = "".join(collected)
+        if full_response:
+            create_or_touch_thread(request.thread_id, seed_text=request.message)
+            add_message(request.thread_id, "user", request.message)
+            add_message(request.thread_id, "assistant", full_response)
 
     try:
         return StreamingResponse(
@@ -305,3 +358,121 @@ async def delete_generated_file(file_id: str):
         "message": "File deleted successfully",
         "file_id": file_id
     }
+
+
+# 7. Thread & Chat History Endpoints
+@app.get("/threads")
+async def get_threads():
+    try:
+        threads = list_threads()
+        return {
+            "success": True,
+            "total_threads": len(threads),
+            "threads": threads,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/threads")
+async def create_thread(request: CreateThreadRequest):
+    try:
+        thread_id = (request.thread_id or "").strip() or uuid4().hex
+        thread = create_or_touch_thread(thread_id, title=request.title)
+        return {
+            "success": True,
+            "thread": thread,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/threads/{thread_id}")
+async def get_thread_history(thread_id: str):
+    try:
+        thread = get_thread_with_messages(thread_id)
+        snapshot = await app.state.chatbot.aget_state(
+            {"configurable": {"thread_id": thread_id}}
+        )
+        checkpoint_messages = (snapshot.values or {}).get("messages", []) if snapshot else []
+
+        if not thread and not checkpoint_messages:
+            raise HTTPException(status_code=404, detail="Thread not found")
+
+        if not thread:
+            recovered = [
+                {
+                    "message_id": f"cp-{idx}",
+                    "thread_id": thread_id,
+                    "role": "user" if getattr(m, "type", "") == "human" else "assistant",
+                    "content": _extract_text(getattr(m, "content", "")),
+                    "intent": None,
+                    "file_type": None,
+                    "file_id": None,
+                    "file_url": None,
+                    "created_at": None,
+                }
+                for idx, m in enumerate(checkpoint_messages)
+            ]
+            return {
+                "success": True,
+                "thread": {
+                    "thread_id": thread_id,
+                    "title": "Recovered Thread",
+                    "message_count": len(recovered),
+                },
+                "messages": recovered,
+                "memory_message_count": len(checkpoint_messages),
+            }
+
+        return {
+            "success": True,
+            "thread": {
+                "thread_id": thread["thread_id"],
+                "title": thread["title"],
+                "created_at": thread["created_at"],
+                "updated_at": thread["updated_at"],
+                "message_count": thread["message_count"],
+            },
+            "messages": thread["messages"],
+            "memory_message_count": len(checkpoint_messages),
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.patch("/threads/{thread_id}")
+async def update_thread_title(thread_id: str, request: RenameThreadRequest):
+    try:
+        updated = rename_thread(thread_id, request.title)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        return {
+            "success": True,
+            "thread": updated,
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/threads/{thread_id}")
+async def remove_thread(thread_id: str):
+    try:
+        deleted = delete_thread(thread_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        return {
+            "success": True,
+            "message": "Thread deleted successfully",
+            "thread_id": thread_id,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

@@ -269,7 +269,7 @@ async def chatNode(state: ChatState) -> dict:
     response = ""
     async for chunk in llm.astream([
         SystemMessage(content=CHAT_SYSTEM_PROMPT),
-        *state["messages"],
+        *state["messages"][-20:],
     ]):
         if isinstance(chunk.content, str):
             response += chunk.content

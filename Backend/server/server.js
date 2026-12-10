@@ -5,7 +5,7 @@ import authRouter from "./routes/authRoutes.js"
 import cors from "cors"
 import cookieParser from "cookie-parser"
 import router from "./routes/testRoute.js"
-
+import fileRoutes from './routes/fileRoutes.js'
 dotenv.config()
 const PORT = process.env.PORT
 
@@ -13,7 +13,7 @@ const app = express()
 
 app.use(express.json());
 app.use(cors({
-    origin : process.env.FRONTEND_URL,
+    origin : "*",
     credentials:true
 }))
 app.use(cookieParser())
@@ -26,7 +26,8 @@ app.get("/" , (req , res)=>{
 })
 
 app.use("/api/AI" , router)
-app.use("/api/auth" , authRouter )
+app.use('/api/files',fileRoutes)
+// app.use("/api/auth" , authRouter )
 
 app.listen(PORT , ()=>{
     console.log(`Gateway started at ${PORT}`)

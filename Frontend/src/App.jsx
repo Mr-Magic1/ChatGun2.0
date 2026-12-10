@@ -1,11 +1,5 @@
-import Home from './pages/Home'
+import Home from "./pages/Home.jsx";
 
-const App = () => {
-  return (
-    <div>
-      <Home></Home>
-    </div>
-  )
+export default function App() {
+  return <Home />;
 }
-
-export default App
