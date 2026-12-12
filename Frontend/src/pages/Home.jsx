@@ -14,7 +14,8 @@ import {
   fetchThreads,
   getErrorMessage,
   renameThread,
-  sendChatMessage,
+  streamChatMessage,
+  uploadFileForRag,
 } from "../utils/axios.jsx";
 
 const ACTIVE_THREAD_KEY = "chatgun_active_thread_id";
@@ -46,6 +47,7 @@ function mapMessage(m) {
     cloud_url: m.cloud_url,
     preview_url: m.preview_url,
     download_url: m.download_url,
+    rag_sources: m.rag_sources || [],
   };
 }
 
@@ -57,6 +59,7 @@ export default function Home() {
   const [messages, setMessages] = useState([]);
   const [loadingThread, setLoadingThread] = useState(false);
   const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
 
   const [threads, setThreads] = useState([]);
   const [threadsLoading, setThreadsLoading] = useState(true);
@@ -176,43 +179,134 @@ export default function Home() {
   };
 
   const handleSend = async (text) => {
-    setMessages((prev) => [...prev, { id: createId(), role: "user", content: text }]);
+    const userMsgId = createId();
+    const assistantMsgId = createId();
+    setMessages((prev) => [
+      ...prev,
+      { id: userMsgId, role: "user", content: text },
+      {
+        id: assistantMsgId,
+        role: "assistant",
+        content: "",
+        isStreaming: true,
+        streamStatus: "Thinking...",
+      },
+    ]);
     setSending(true);
 
+    const statusLabels = {
+      document: "Generating document...",
+      image: "Generating image...",
+      calculation: "Calculating...",
+      rag: "Searching uploaded files...",
+      chat: "Writing response...",
+      unknown: "Thinking...",
+    };
+
     try {
-      const data = await sendChatMessage(text, activeThreadId);
+      const data = await streamChatMessage(text, activeThreadId, {
+        onStatus: ({ intent }) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, intent, streamStatus: statusLabels[intent] || "Thinking..." }
+                : m
+            )
+          );
+        },
+        onToken: (tokenText) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, content: m.content + tokenText }
+                : m
+            )
+          );
+        },
+      });
+
       setBackendOnline(true);
+      if (data) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...mapMessage({
+                    message_id: assistantMsgId,
+                    role: "assistant",
+                    content: data.response || m.content || "Done.",
+                    ...data,
+                  }),
+                  isStreaming: false,
+                }
+              : m
+          )
+        );
+        if (data.thread_title) setActiveThreadTitle(data.thread_title);
+        const mem = data.debug_flow?.memory;
+        if (mem) {
+          setMemoryStats(mem);
+          setMemoryCount(mem.total_messages ?? messages.length + 2);
+        } else {
+          setMemoryCount((prev) => prev + 2);
+        }
+        await loadThreads();
+        if (data.file_id) await loadFiles();
+      }
+    } catch (err) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantMsgId
+            ? {
+                ...m,
+                content: `Error: ${getErrorMessage(err, "Unable to reach ChatGun server.")}`,
+                isError: true,
+                isStreaming: false,
+              }
+            : m
+        )
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleUploadFile = async (file) => {
+    setUploading(true);
+    try {
+      const res = await uploadFileForRag(file, activeThreadId);
+      const chunks = res.rag?.chunks_indexed || 0;
       setMessages((prev) => [
         ...prev,
-        mapMessage({
+        {
+          id: createId(),
           role: "assistant",
-          content: data.response || "Done.",
-          ...data,
-        }),
+          intent: "rag",
+          content: chunks > 0
+            ? `Uploaded **${file.name}** to cloud storage and indexed **${chunks} chunks** for RAG. You can now ask questions about it.`
+            : `Uploaded **${file.name}** to cloud storage.`,
+          file_id: res.file?.file_id,
+          file_type: res.file?.file_type,
+          file_name: res.file?.filename,
+          display_name: res.file?.display_name,
+          cloud_url: res.file?.cloud_url,
+          preview_url: res.file?.preview_url,
+          download_url: res.file?.download_url,
+        },
       ]);
-      if (data.thread_title) setActiveThreadTitle(data.thread_title);
-      const mem = data.debug_flow?.memory;
-      if (mem) {
-        setMemoryStats(mem);
-        setMemoryCount(mem.total_messages ?? messages.length + 2);
-      } else {
-        setMemoryCount((prev) => prev + 2);
-      }
-
-      await loadThreads();
-      if (data.file_id) await loadFiles();
+      await Promise.all([loadFiles(), loadThreads()]);
     } catch (err) {
       setMessages((prev) => [
         ...prev,
         {
           id: createId(),
           role: "assistant",
-          content: `Error: ${getErrorMessage(err, "Unable to reach ChatGun server.")}`,
+          content: `Upload error: ${getErrorMessage(err, "Failed to upload file.")}`,
           isError: true,
         },
       ]);
     } finally {
-      setSending(false);
+      setUploading(false);
     }
   };
 
@@ -346,7 +440,9 @@ export default function Home() {
             loadingThread={loadingThread}
             messages={messages}
             sending={sending}
+            uploading={uploading}
             onSend={handleSend}
+            onUploadFile={handleUploadFile}
             onPreviewFile={setPreviewFile}
           />
         </section>

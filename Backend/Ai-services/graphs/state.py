@@ -10,6 +10,7 @@ class ChatState(MessagesState):
     file_path: str | None
     file_type: str | None
     file_title: str | None
+    rag_sources: list[dict] | None
     summary: str | None
     summarized_count: int | None
     summarized_now: bool | None

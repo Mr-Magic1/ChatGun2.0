@@ -4,8 +4,10 @@ import {
   formatFileSize,
   formatTimestamp,
   getFileBadge,
+  isAudioType,
   isImageType,
   isPreviewableType,
+  isVideoType,
 } from "../utils/fileHelpers.js";
 import { CloseIcon, DocIcon, DownloadIcon } from "./Icons.jsx";
 
@@ -26,6 +28,8 @@ export default function FilePreviewModal({ file, onClose }) {
   const previewUrl = getPreviewUrl(file.file_id);
   const canPreview = isPreviewableType(file.file_type);
   const isImage = isImageType(file.file_type);
+  const isVideo = isVideoType(file.file_type);
+  const isAudio = isAudioType(file.file_type);
 
   return (
     <div
@@ -112,6 +116,17 @@ export default function FilePreviewModal({ file, onClose }) {
               alt={displayName}
               className="max-h-[75vh] w-auto rounded-lg border border-slate-200 bg-white object-contain shadow-xs"
             />
+          ) : isVideo ? (
+            <video
+              src={previewUrl}
+              controls
+              className="max-h-[75vh] w-full rounded-lg border border-slate-200 bg-black shadow-xs"
+            />
+          ) : isAudio ? (
+            <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 text-center shadow-xs">
+              <p className="mb-3 truncate text-sm font-medium text-slate-800">{displayName}</p>
+              <audio src={previewUrl} controls className="w-full" />
+            </div>
           ) : (
             <iframe
               src={previewUrl}

@@ -53,6 +53,16 @@ const messageSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    ragSources: {
+      type: [
+        {
+          fileId: String,
+          filename: String,
+          fileType: String,
+        },
+      ],
+      default: [],
+    },
   },
   {
     timestamps: true,

@@ -2,16 +2,23 @@ import { Readable } from "stream";
 import axios from "axios";
 import { configureCloudinary } from "../config/cloudinary.js";
 
-function buildPublicId(fileId, filename, isImage) {
-  const cleanName = isImage ? filename.replace(/\.[^.]+$/, "") : filename;
+function resolveResourceType(mimeType) {
+  const mime = (mimeType || "").toLowerCase();
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("video/") || mime.startsWith("audio/")) return "video";
+  return "raw";
+}
+
+function buildPublicId(fileId, filename, resourceType) {
+  const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const cleanName = resourceType === "raw" ? safeName : safeName.replace(/\.[^.]+$/, "");
   return `chatgun/generated/${fileId}/${cleanName}`;
 }
 
 export async function uploadFileToCloud({ buffer, filename, mimeType, fileId }) {
   const cloudinary = configureCloudinary();
-  const isImage = (mimeType || "").toLowerCase().startsWith("image/");
-  const resourceType = isImage ? "image" : "raw";
-  const publicId = buildPublicId(fileId, filename, isImage);
+  const resourceType = resolveResourceType(mimeType);
+  const publicId = buildPublicId(fileId, filename, resourceType);
 
   const result = await new Promise((resolve, reject) => {
     const uploadStream = cloudinary.uploader.upload_stream(

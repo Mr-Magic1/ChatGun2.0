@@ -1,16 +1,25 @@
+import asyncio
 import base64
+import json
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
+from langchain_core.messages import AIMessageChunk
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import BaseModel, Field
 
 from graphs.chatbot_graph import build_chatbot
 from graphs.state import KEEP_RECENT_MESSAGES, SUMMARY_THRESHOLD
+from rag import (
+    delete_file_vectors,
+    delete_thread_vectors,
+    extract_text_from_file,
+    index_document,
+)
 
 load_dotenv()
 
@@ -32,7 +41,13 @@ MIME_TYPES = {
 async def lifespan(app: FastAPI):
     async with AsyncSqliteSaver.from_conn_string(str(CHECKPOINT_DB)) as checkpointer:
         await checkpointer.setup()
+
         app.state.chatbot = build_chatbot(checkpointer)
+
+        print("Chatbot initialized successfully!")
+        print("Chatbot type:", type(app.state.chatbot))
+        print(app.state.chatbot.get_graph().draw_ascii())
+
         yield
 
 
@@ -158,6 +173,7 @@ async def chat(request: ChatRequest):
             "thread_id": request.thread_id,
             "intent": result["intent"],
             "generated_file": generated_file,
+            "rag_sources": result.get("rag_sources") or [],
             "memory": memory,
             "trace": {
                 "nodes_executed": nodes_executed,
@@ -169,42 +185,103 @@ async def chat(request: ChatRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _sse_event(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
 @app.post("/chat/stream")
 async def chat_stream(request: ChatRequest):
     config = {"configurable": {"thread_id": request.thread_id}}
 
     async def generate():
-        async for mode, payload in app.state.chatbot.astream(
-            {
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": request.message,
-                    }
-                ]
-            },
-            config=config,
-            stream_mode=["messages", "updates"],
-        ):
-            if mode == "messages":
-                chunk, metadata = payload
-                if metadata.get("langgraph_node") != "chat":
-                    continue
-                text = _extract_text(chunk.content)
-                if text:
-                    yield text
-            elif mode == "updates":
-                for node_name in ("calculation", "document", "image", "unknown"):
-                    node_update = payload.get(node_name)
-                    if node_update and node_update.get("messages"):
-                        text = _extract_text(node_update["messages"][-1].content)
-                        if text:
-                            yield text
+        nodes_executed = []
+        detected_intent = "chat"
+        collected_text = []
+        file_info = None
+        rag_sources = []
 
-    try:
-        return StreamingResponse(generate(), media_type="text/plain; charset=utf-8")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        try:
+            async for mode, payload in app.state.chatbot.astream(
+                {
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": request.message,
+                        }
+                    ]
+                },
+                config=config,
+                stream_mode=["messages", "updates"],
+            ):
+                if mode == "messages":
+                    chunk, metadata = payload
+                    if not isinstance(chunk, AIMessageChunk):
+                        continue
+                    if metadata.get("langgraph_node") not in ("chat", "rag"):
+                        continue
+                    text = _extract_text(chunk.content)
+                    if text:
+                        collected_text.append(text)
+                        yield _sse_event("token", {"text": text})
+
+                elif mode == "updates":
+                    if "supervisor" in payload:
+                        nodes_executed.append("supervisor")
+                        detected_intent = (payload["supervisor"] or {}).get("intent", detected_intent)
+                        yield _sse_event("status", {"stage": "routing", "intent": detected_intent})
+
+                    for worker in ("chat", "calculation", "document", "image", "rag", "unknown"):
+                        if worker in payload:
+                            nodes_executed.append(worker)
+                            node_out = payload[worker] or {}
+                            if node_out.get("messages") and (
+                                worker not in ("chat", "rag") or not collected_text
+                            ):
+                                text = _extract_text(node_out["messages"][-1].content)
+                                if text:
+                                    collected_text.append(text)
+                                    yield _sse_event("token", {"text": text})
+                            if node_out.get("file_path"):
+                                file_info = (
+                                    node_out.get("file_path"),
+                                    node_out.get("file_type"),
+                                    node_out.get("file_title"),
+                                )
+                            if node_out.get("rag_sources"):
+                                rag_sources = node_out.get("rag_sources")
+
+                    if "summarize" in payload:
+                        nodes_executed.append("summarize")
+
+            generated_file = _consume_generated_file(*file_info) if file_info else None
+            snapshot = await app.state.chatbot.aget_state(config)
+            memory = _build_memory_stats((snapshot.values or {}) if snapshot else {})
+
+            yield _sse_event(
+                "done",
+                {
+                    "success": True,
+                    "response": "".join(collected_text),
+                    "thread_id": request.thread_id,
+                    "intent": detected_intent,
+                    "generated_file": generated_file,
+                    "rag_sources": rag_sources,
+                    "memory": memory,
+                    "trace": {
+                        "nodes_executed": nodes_executed,
+                        "llm_model": "gemini-3.5-flash-lite",
+                        "stored_in": "Backend/Ai-services/chatgun_checkpoints.sqlite (LangGraph AsyncSqliteSaver)",
+                    },
+                },
+            )
+        except Exception as e:
+            yield _sse_event("error", {"message": str(e)})
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/memory/{thread_id}")
@@ -234,5 +311,63 @@ async def clear_memory(thread_id: str):
             "thread_id": thread_id,
             "message": "Thread short-term memory cleared",
         }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/rag/index")
+async def rag_index_file(
+    file: UploadFile = File(...),
+    file_id: str = Form(...),
+    thread_id: str = Form(...),
+    file_type: str = Form(""),
+):
+    try:
+        raw_bytes = await file.read()
+        if not raw_bytes:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+        filename = file.filename or "uploaded_file"
+        mime_type = file.content_type or ""
+        resolved_type = (file_type or Path(filename).suffix.lstrip(".") or "bin").lower()
+
+        extracted_text = await asyncio.to_thread(
+            extract_text_from_file, raw_bytes, filename, mime_type
+        )
+        stats = await asyncio.to_thread(
+            index_document, file_id, thread_id, filename, resolved_type, extracted_text
+        )
+
+        return {
+            "success": True,
+            "file_id": file_id,
+            "thread_id": thread_id,
+            "filename": filename,
+            "chunks_indexed": stats["chunks_indexed"],
+            "extracted_chars": stats["extracted_chars"],
+            "stored_in": "Backend/Ai-services/chroma_db (ChromaDB + gemini-embedding-001)",
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/rag/file/{file_id}")
+async def rag_delete_file(file_id: str):
+    try:
+        await asyncio.to_thread(delete_file_vectors, file_id)
+        return {"success": True, "file_id": file_id}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/rag/thread/{thread_id}")
+async def rag_delete_thread(thread_id: str):
+    try:
+        await asyncio.to_thread(delete_thread_vectors, thread_id)
+        return {"success": True, "thread_id": thread_id}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

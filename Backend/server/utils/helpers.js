@@ -22,6 +22,9 @@ export function formatFileRecord(doc) {
     file_type: doc.fileType,
     mime_type: doc.mimeType,
     file_size: doc.fileSize,
+    source: doc.source || "generated",
+    rag_indexed: Boolean(doc.ragIndexed),
+    rag_chunks: doc.ragChunks || 0,
     storage_provider: doc.storageProvider,
     cloud_url: doc.cloudUrl,
     download_url: `/api/files/${doc.fileId}/download`,
@@ -57,6 +60,11 @@ export function formatMessage(doc) {
     cloud_url: doc.cloudUrl,
     preview_url: doc.previewUrl,
     download_url: doc.downloadUrl,
+    rag_sources: (doc.ragSources || []).map((s) => ({
+      file_id: s.fileId,
+      filename: s.filename,
+      file_type: s.fileType,
+    })),
     created_at: doc.createdAt,
   };
 }

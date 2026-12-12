@@ -5,6 +5,7 @@ import {
   isImageType,
   isPreviewableType,
 } from "../utils/fileHelpers.js";
+import { UploadIcon } from "./Icons.jsx";
 
 const STARTER_PROMPTS = [
   {
@@ -154,11 +155,14 @@ export default function ChatArea({
   loadingThread,
   messages,
   sending,
+  uploading,
   onSend,
+  onUploadFile,
   onPreviewFile,
 }) {
   const [input, setInput] = useState("");
   const endRef = useRef(null);
+  const fileInputRef = useRef(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -167,9 +171,16 @@ export default function ChatArea({
   const handleSubmit = async (e) => {
     e.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || sending || loadingThread) return;
+    if (!trimmed || sending || loadingThread || uploading) return;
     setInput("");
     await onSend(trimmed);
+  };
+
+  const handleFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || uploading || sending) return;
+    await onUploadFile(file);
   };
 
   const handleKeyDown = (e) => {
@@ -255,7 +266,19 @@ export default function ChatArea({
                         </span>
                       )}
                       <div className="wrap-break-word">
-                        {renderFormattedText(msg.content)}
+                        {msg.isStreaming && !msg.content ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                            <span className="h-2 w-2 animate-pulse rounded-full bg-slate-400" />
+                            {msg.streamStatus || "Thinking..."}
+                          </span>
+                        ) : (
+                          <>
+                            {renderFormattedText(msg.content)}
+                            {msg.isStreaming && (
+                              <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-slate-400 align-middle" />
+                            )}
+                          </>
+                        )}
                       </div>
                       {!isUser && (
                         <MessageAttachment
@@ -263,21 +286,25 @@ export default function ChatArea({
                           onPreview={onPreviewFile}
                         />
                       )}
+                      {!isUser && msg.rag_sources?.length > 0 && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
+                          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                            Sources:
+                          </span>
+                          {msg.rag_sources.map((src) => (
+                            <span
+                              key={src.file_id || src.filename}
+                              className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600"
+                            >
+                              {src.filename}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
               })}
-
-              {sending && (
-                <div className="flex justify-start">
-                  <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500 shadow-2xs">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-2 w-2 animate-pulse rounded-full bg-slate-400" />
-                      Thinking...
-                    </span>
-                  </div>
-                </div>
-              )}
               <div ref={endRef} />
             </div>
           )}
@@ -288,20 +315,42 @@ export default function ChatArea({
       <div className="border-t border-slate-200 bg-white px-4 py-3 sm:px-6">
         <form
           onSubmit={handleSubmit}
-          className="mx-auto flex max-w-3xl items-end gap-2.5"
+          className="mx-auto flex max-w-3xl items-end gap-2"
         >
+          <input
+            ref={fileInputRef}
+            type="file"
+            onChange={handleFileChange}
+            accept=".pdf,.docx,.pptx,.txt,.md,.csv,.json,.py,.js,.ts,image/*,video/*,audio/*"
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={sending || loadingThread || uploading}
+            title="Upload PDF, PPTX, DOCX, image, video, audio, or text for RAG"
+            className="inline-flex h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+          >
+            <UploadIcon />
+            <span className="hidden sm:inline">{uploading ? "Indexing..." : "Upload"}</span>
+          </button>
+
           <textarea
             rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Message ChatGun... (Enter to send, Shift+Enter for new line)"
-            disabled={sending || loadingThread}
+            placeholder={
+              uploading
+                ? "Uploading & indexing file for RAG..."
+                : "Message ChatGun or ask about uploaded files..."
+            }
+            disabled={sending || loadingThread || uploading}
             className="max-h-36 min-h-[44px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none disabled:opacity-60"
           />
           <button
             type="submit"
-            disabled={!input.trim() || sending || loadingThread}
+            disabled={!input.trim() || sending || loadingThread || uploading}
             className="inline-flex h-[44px] shrink-0 items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
           >
             {sending ? "Sending..." : "Send"}

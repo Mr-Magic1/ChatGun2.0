@@ -4,17 +4,20 @@ import {
   formatFileSize,
   formatTimestamp,
   getFileBadge,
+  isAudioType,
   isImageType,
   isPreviewableType,
+  isVideoType,
 } from "../utils/fileHelpers.js";
 import { DocIcon, DownloadIcon, PreviewIcon, RefreshIcon, TrashIcon } from "./Icons.jsx";
 
 const FILTERS = [
   { id: "all", label: "All" },
+  { id: "uploaded", label: "Uploaded" },
+  { id: "generated", label: "Generated" },
   { id: "images", label: "Images" },
-  { id: "pdf", label: "PDF" },
-  { id: "docx", label: "DOCX" },
-  { id: "pptx", label: "PPTX" },
+  { id: "media", label: "Video/Audio" },
+  { id: "docs", label: "Docs" },
 ];
 
 export default function FilesPanel({
@@ -39,8 +42,13 @@ export default function FilesPanel({
     return files.filter((file) => {
       if (scope === "thread" && file.thread_id !== activeThreadId) return false;
       const type = (file.file_type || "").toLowerCase();
+      if (filter === "uploaded" && file.source !== "uploaded") return false;
+      if (filter === "generated" && file.source === "uploaded") return false;
       if (filter === "images" && !isImageType(type)) return false;
-      if (filter !== "all" && filter !== "images" && type !== filter) return false;
+      if (filter === "media" && !isVideoType(type) && !isAudioType(type)) return false;
+      if (filter === "docs" && (isImageType(type) || isVideoType(type) || isAudioType(type))) {
+        return false;
+      }
       if (!query) return true;
       return (
         file.filename.toLowerCase().includes(query) ||
@@ -205,9 +213,16 @@ export default function FilesPanel({
                     )}
 
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-semibold text-slate-900" title={file.filename}>
-                        {file.display_name || file.filename}
-                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate text-xs font-semibold text-slate-900" title={file.filename}>
+                          {file.display_name || file.filename}
+                        </p>
+                        {file.source === "uploaded" && (
+                          <span className="shrink-0 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
+                            {file.rag_indexed ? `RAG (${file.rag_chunks})` : "Uploaded"}
+                          </span>
+                        )}
+                      </div>
                       <p className="mt-0.5 text-[11px] text-slate-500">
                         {formatFileSize(file.file_size)}
                         {file.created_at ? ` • ${formatTimestamp(file.created_at)}` : ""}

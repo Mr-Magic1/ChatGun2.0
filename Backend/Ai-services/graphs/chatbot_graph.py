@@ -1,9 +1,11 @@
 
 import ast
+import asyncio
 import operator
 from typing import Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
@@ -15,6 +17,7 @@ from graphs.state import (
     build_prompt_messages,
     get_unsummarized_messages,
 )
+from rag.vector_store import list_thread_documents, query_documents
 
 
 # ============================================================
@@ -28,6 +31,7 @@ class IntentResult(BaseModel):
         "calculation",
         "document",
         "image",
+        "rag",
         "unknown"
     ] = Field(
         description="The user's intended action"
@@ -41,7 +45,7 @@ intent_llm = llm.with_structured_output(IntentResult)
 # SUPERVISOR NODE
 # ============================================================
 
-async def superVisor(state: ChatState) -> ChatState:
+async def superVisor(state: ChatState, config: RunnableConfig) -> dict:
 
     system_prompt = """
 You are the intent classification engine for ChatGun.
@@ -52,6 +56,7 @@ Classify the user's CURRENT request into exactly one category:
 - calculation
 - document
 - image
+- rag
 - unknown
 
 Understand the user's actual intention.
@@ -166,7 +171,27 @@ Examples:
 "What is an image diffusion model?" -> chat
 
 ========================
-5. UNKNOWN
+5. RAG (UPLOADED FILES / MEDIA Q&A)
+========================
+
+Choose rag when the user asks questions about, asks to summarize,
+analyze, search, or extract information from uploaded files or media
+(such as uploaded PDFs, PPTX slides, Word docs, text/code files,
+images, videos, or audio files).
+
+Examples:
+
+"Summarize the uploaded PDF." -> rag
+"What did the uploaded video talk about?" -> rag
+"What text is shown in the uploaded image?" -> rag
+"List the key points from my presentation." -> rag
+"According to my document, what is the deadline?" -> rag
+
+Do NOT choose rag if the user wants to CREATE a brand-new PDF/DOCX/PPTX
+or generate a new image from scratch (those are document or image).
+
+========================
+6. UNKNOWN
 ========================
 
 Choose unknown only when the request is genuinely
@@ -209,6 +234,11 @@ IMPORTANT RULES
 6. Never invent an action that the user did not request.
 """
 
+    thread_id = config.get("configurable", {}).get("thread_id", "")
+    uploaded_docs = await asyncio.to_thread(list_thread_documents, thread_id) if thread_id else []
+    if uploaded_docs:
+        system_prompt += f"\n\n[Uploaded files indexed in this thread: {', '.join(uploaded_docs)}]"
+
     try:
         result = await intent_llm.ainvoke(
             build_prompt_messages(state, system_prompt, max_recent=8)
@@ -225,6 +255,7 @@ IMPORTANT RULES
         "file_path": None,
         "file_type": None,
         "file_title": None,
+        "rag_sources": [],
         "summarized_now": False,
     }
 
@@ -491,9 +522,71 @@ async def summarize_node(state: ChatState) -> dict:
     }
 
 
+# ============================================================
+# RAG NODE
+# ============================================================
+
+RAG_SYSTEM_PROMPT = """
+You are ChatGun's Retrieval-Augmented Generation (RAG) assistant.
+
+Answer the user's question using the retrieved excerpts from their uploaded files/media below.
+Rules:
+1. Ground your answer strictly in the retrieved context and cite source filenames when relevant.
+2. If the retrieved context does not contain enough information to answer, clearly say what is missing rather than guessing.
+3. Keep the response well-structured, accurate, and concise.
+""".strip()
+
+
+async def rag_node(state: ChatState, config: RunnableConfig) -> dict:
+    thread_id = config.get("configurable", {}).get("thread_id", "")
+    query = str(state["messages"][-1].content)
+    hits = await asyncio.to_thread(query_documents, query, thread_id, 5)
+
+    if not hits:
+        return {
+            "messages": [
+                AIMessage(
+                    content="I couldn't find any uploaded file content matching your question. Upload a PDF, PPTX, DOCX, image, video, or text file first, then ask me about it."
+                )
+            ],
+            "rag_sources": [],
+        }
+
+    context_blocks = []
+    seen_sources = {}
+    for idx, hit in enumerate(hits, start=1):
+        fname = hit.get("filename") or "uploaded_file"
+        ftype = hit.get("file_type") or ""
+        fid = hit.get("file_id")
+        context_blocks.append(f"[Source {idx}: {fname} ({ftype})]\n{hit['text']}")
+        if fid and fid not in seen_sources:
+            seen_sources[fid] = {
+                "file_id": fid,
+                "filename": fname,
+                "file_type": ftype,
+            }
+
+    rag_prompt = f"{RAG_SYSTEM_PROMPT}\n\n[Retrieved Context]\n" + "\n\n---\n\n".join(context_blocks)
+    response = ""
+    async for chunk in llm.astream(
+        build_prompt_messages(state, rag_prompt, max_recent=SUMMARY_THRESHOLD)
+    ):
+        if isinstance(chunk.content, str):
+            response += chunk.content
+        elif isinstance(chunk.content, list):
+            for block in chunk.content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    response += block.get("text", "")
+
+    return {
+        "messages": [AIMessage(content=response)],
+        "rag_sources": list(seen_sources.values()),
+    }
+
+
 def route_intent(state: ChatState):
     intent = state["intent"]
-    return intent if intent in ("chat", "calculation", "document", "image") else "unknown"
+    return intent if intent in ("chat", "calculation", "document", "image", "rag") else "unknown"
 
 
 def should_summarize(state: ChatState):
@@ -513,6 +606,7 @@ graph.add_node("calculation", calculator_node)
 graph.add_node("unknown", fallBackNode)
 graph.add_node("document", document_node)
 graph.add_node("image", imageNode)
+graph.add_node("rag", rag_node)
 graph.add_node("summarize", summarize_node)
 
 
@@ -529,13 +623,14 @@ graph.add_conditional_edges(
         "calculation": "calculation",
         "document": "document",
         "image": "image",
+        "rag": "rag",
         "unknown": "unknown"
     }
 )
 
 
 # After each worker, summarize older messages if unsummarized > SUMMARY_THRESHOLD (10)
-for worker in ("chat", "calculation", "unknown", "document", "image"):
+for worker in ("chat", "calculation", "unknown", "document", "image", "rag"):
     graph.add_conditional_edges(
         worker,
         should_summarize,

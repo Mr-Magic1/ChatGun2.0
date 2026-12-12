@@ -158,9 +158,12 @@ export async function deleteThread(req, res) {
     }
 
     try {
-      await aiService.delete(`/memory/${encodeURIComponent(threadId)}`, { timeout: 5000 });
+      await Promise.all([
+        aiService.delete(`/memory/${encodeURIComponent(threadId)}`, { timeout: 5000 }),
+        aiService.delete(`/rag/thread/${encodeURIComponent(threadId)}`, { timeout: 5000 }),
+      ]);
     } catch (memErr) {
-      console.warn("AI memory cleanup skipped:", memErr.message);
+      console.warn("AI memory/RAG cleanup skipped:", memErr.message);
     }
 
     return res.status(200).json({

@@ -52,6 +52,10 @@ function summarizeApiEvent(method, url, data) {
   if (url.startsWith("/api/threads/") && method === "DELETE") {
     return "Deleted thread + messages (MongoDB) & checkpoints (SQLite)";
   }
+  if (url === "/api/files/upload" && method === "POST") {
+    const chunks = data?.rag?.chunks_indexed || 0;
+    return `Uploaded ${data?.file?.filename || "file"} to Cloudinary • RAG indexed ${chunks} chunks`;
+  }
   if (url === "/api/files" && method === "GET") {
     return `Listed ${data?.total_files ?? (data?.files?.length || 0)} files from MongoDB`;
   }
@@ -127,9 +131,92 @@ export async function checkHealth() {
   return data;
 }
 
-export async function sendChatMessage(message, threadId) {
-  const { data } = await api.post("/api/chat", { message, thread_id: threadId });
-  return data;
+function parseSseFrame(frame) {
+  let event = "message";
+  const dataLines = [];
+  for (const line of frame.split(/\r?\n/)) {
+    if (line.startsWith("event:")) event = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+  }
+  if (!dataLines.length) return null;
+  try {
+    return { event, data: JSON.parse(dataLines.join("\n")) };
+  } catch {
+    return null;
+  }
+}
+
+export async function streamChatMessage(message, threadId, { onStatus, onToken } = {}) {
+  const startedAt = performance.now();
+  const response = await fetch(`${SERVER_URL}/api/chat/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message, thread_id: threadId }),
+  });
+
+  if (!response.ok || !response.body) {
+    let errMsg = `Request failed (${response.status})`;
+    try {
+      const errJson = await response.json();
+      errMsg = errJson.message || errJson.detail || errMsg;
+    } catch {
+      // ignore non-JSON error body
+    }
+    if (import.meta.env.DEV) {
+      emitFlowLog({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: new Date().toLocaleTimeString(),
+        method: "POST",
+        url: "/api/chat/stream",
+        status: response.status,
+        durationMs: Math.round(performance.now() - startedAt),
+        ok: false,
+        summary: errMsg,
+        details: null,
+      });
+    }
+    throw new Error(errMsg);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let donePayload = null;
+
+  const processFrame = (frame) => {
+    const parsed = parseSseFrame(frame);
+    if (!parsed) return;
+    if (parsed.event === "status") onStatus?.(parsed.data);
+    else if (parsed.event === "token" && parsed.data?.text) onToken?.(parsed.data.text);
+    else if (parsed.event === "error") throw new Error(parsed.data?.message || "Stream error");
+    else if (parsed.event === "done") donePayload = parsed.data;
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const frames = buffer.split(/\r?\n\r?\n/);
+    buffer = frames.pop() ?? "";
+    for (const frame of frames) processFrame(frame);
+  }
+  if (buffer.trim()) processFrame(buffer);
+
+  if (import.meta.env.DEV && donePayload) {
+    emitFlowLog({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toLocaleTimeString(),
+      method: "POST",
+      url: "/api/chat/stream",
+      status: 200,
+      durationMs: Math.round(performance.now() - startedAt),
+      ok: true,
+      summary: summarizeApiEvent("POST", "/api/chat/stream", donePayload),
+      details: donePayload.debug_flow || null,
+    });
+  }
+
+  return donePayload;
 }
 
 export async function fetchThreads() {
@@ -155,6 +242,16 @@ export async function deleteThread(threadId) {
 export async function fetchGeneratedFiles() {
   const { data } = await api.get("/api/files");
   return data.files || [];
+}
+
+export async function uploadFileForRag(file, threadId) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("thread_id", threadId);
+  const { data } = await api.post("/api/files/upload", form, {
+    timeout: 180000,
+  });
+  return data;
 }
 
 export async function deleteGeneratedFile(fileId) {

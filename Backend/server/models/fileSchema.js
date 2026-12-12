@@ -43,6 +43,21 @@ const fileSchema = new mongoose.Schema(
       type: String,
       default: "cloudinary",
     },
+    source: {
+      type: String,
+      enum: ["generated", "uploaded"],
+      default: "generated",
+      index: true,
+    },
+    ragIndexed: {
+      type: Boolean,
+      default: false,
+    },
+    ragChunks: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     storagePath: {
       type: String,
       required: true,
