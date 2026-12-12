@@ -57,23 +57,26 @@ function renderFormattedText(text) {
 
 function MessageAttachment({ message, onPreview }) {
   const [imgFailed, setImgFailed] = useState(false);
-  const filename = message.file_url?.split("/").pop();
-  if (!filename || !message.file_id) return null;
+  if (!message.file_id) return null;
 
+  const filename = message.file_name || message.display_name || `file.${message.file_type || "bin"}`;
+  const displayName = message.display_name || filename;
   const badge = getFileBadge(message.file_type);
   const isImage = isImageType(message.file_type);
   const canPreview = isPreviewableType(message.file_type);
   const fileObj = {
     file_id: message.file_id,
     filename,
+    display_name: displayName,
     file_type: message.file_type,
+    cloud_url: message.cloud_url,
   };
 
   if (isImage) {
     if (imgFailed) {
       return (
         <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-500">
-          Image unavailable ({filename})
+          Image unavailable ({displayName})
         </div>
       );
     }
@@ -86,7 +89,7 @@ function MessageAttachment({ message, onPreview }) {
         >
           <img
             src={getPreviewUrl(message.file_id)}
-            alt={filename}
+            alt={displayName}
             onError={() => setImgFailed(true)}
             className="max-h-72 w-auto object-contain"
           />
@@ -101,7 +104,7 @@ function MessageAttachment({ message, onPreview }) {
           </button>
           <button
             type="button"
-            onClick={() => triggerFileDownload(filename)}
+            onClick={() => triggerFileDownload(message.file_id, filename)}
             className="rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-slate-800 cursor-pointer"
           >
             Download
@@ -119,8 +122,8 @@ function MessageAttachment({ message, onPreview }) {
         >
           {badge.label}
         </span>
-        <span className="truncate text-xs font-medium text-slate-700">
-          {filename}
+        <span className="truncate text-xs font-medium text-slate-700" title={filename}>
+          {displayName}
         </span>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
@@ -135,7 +138,7 @@ function MessageAttachment({ message, onPreview }) {
         )}
         <button
           type="button"
-          onClick={() => triggerFileDownload(filename)}
+          onClick={() => triggerFileDownload(message.file_id, filename)}
           className="rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-slate-800 cursor-pointer"
         >
           Download

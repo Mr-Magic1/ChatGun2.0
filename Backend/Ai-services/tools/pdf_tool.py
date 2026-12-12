@@ -1,4 +1,3 @@
-
 import re
 from pathlib import Path
 from uuid import uuid4
@@ -8,14 +7,14 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
+from tools.markdown_utils import iter_markdown_blocks
+
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "generated_files"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _format_inline_markup(text: str) -> str:
-    """Escape XML entities and convert basic markdown bold to ReportLab tags."""
-    escaped = escape(text)
-    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped)
+    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escape(text))
 
 
 def generate_pdf(title: str, content: str) -> Path:
@@ -35,31 +34,23 @@ def generate_pdf(title: str, content: str) -> Path:
         spaceAfter=4,
     )
 
+    heading_map = {
+        "h1": (10, styles["Heading1"], 8),
+        "h2": (8, styles["Heading2"], 6),
+        "h3": (6, styles["Heading3"], 4),
+    }
+
     story = [Paragraph(_format_inline_markup(clean_title), styles["Title"]), Spacer(1, 18)]
 
-    for raw_line in clean_content.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-
-        if line.startswith("### "):
-            story.append(Spacer(1, 6))
-            story.append(Paragraph(_format_inline_markup(line[4:].strip()), styles["Heading3"]))
-            story.append(Spacer(1, 4))
-        elif line.startswith("## "):
-            story.append(Spacer(1, 8))
-            story.append(Paragraph(_format_inline_markup(line[3:].strip()), styles["Heading2"]))
-            story.append(Spacer(1, 6))
-        elif line.startswith("# "):
-            story.append(Spacer(1, 10))
-            story.append(Paragraph(_format_inline_markup(line[2:].strip()), styles["Heading1"]))
-            story.append(Spacer(1, 8))
-        elif line.startswith(("- ", "* ")):
-            bullet_text = _format_inline_markup(line[2:].strip())
-            story.append(Paragraph(f"&bull; {bullet_text}", bullet_style))
+    for kind, text in iter_markdown_blocks(clean_content):
+        formatted = _format_inline_markup(text)
+        if kind in heading_map:
+            before, style, after = heading_map[kind]
+            story.extend([Spacer(1, before), Paragraph(formatted, style), Spacer(1, after)])
+        elif kind == "bullet":
+            story.append(Paragraph(f"&bull; {formatted}", bullet_style))
         else:
-            story.append(Paragraph(_format_inline_markup(line), styles["BodyText"]))
-            story.append(Spacer(1, 8))
+            story.extend([Paragraph(formatted, styles["BodyText"]), Spacer(1, 8)])
 
     pdf.build(story)
     return path

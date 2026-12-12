@@ -1,34 +1,36 @@
-from typing import TypedDict
-from langgraph.graph import MessagesState  # MessagesState provides a messages field with a message-append reducer.
+from langchain_core.messages import SystemMessage
+from langgraph.graph import MessagesState
+
+SUMMARY_THRESHOLD = 10
+KEEP_RECENT_MESSAGES = 6
+
+
 class ChatState(MessagesState):
-    intent : str
-    file_path : str | None
-    file_type : str | None
-    file_id: str | None
-
-# State is the shared data structure that travels between different nodes in your graph.
-
-'''
-
-{
-    "message": "25 * 40 + 100",
-    "response": "",
-    "intent": ""
-}
+    intent: str
+    file_path: str | None
+    file_type: str | None
+    file_title: str | None
+    summary: str | None
+    summarized_count: int | None
+    summarized_now: bool | None
 
 
-{
-    "message": "25 * 40 + 100",
-    "response": "",
-    "intent": "calculation"
-}
+def get_unsummarized_messages(state: ChatState) -> list:
+    summarized_count = state.get("summarized_count") or 0
+    return state["messages"][summarized_count:]
 
 
-{
-    "message": "25 * 40 + 100",
-    "response": "1100",
-    "intent": "calculation"
-}
-
-'''
-
+def build_prompt_messages(
+    state: ChatState,
+    system_prompt: str,
+    max_recent: int = SUMMARY_THRESHOLD,
+) -> list:
+    """Combine system prompt, running conversation summary (if any), and recent unsummarized messages."""
+    summary = (state.get("summary") or "").strip()
+    full_prompt = (
+        f"{system_prompt}\n\n[Earlier Conversation Summary]\n{summary}"
+        if summary
+        else system_prompt
+    )
+    recent = get_unsummarized_messages(state)[-max_recent:]
+    return [SystemMessage(content=full_prompt), *recent]

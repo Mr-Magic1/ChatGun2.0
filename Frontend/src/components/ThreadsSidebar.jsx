@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
+import { getErrorMessage } from "../utils/axios.jsx";
 import { formatTimestamp } from "../utils/fileHelpers.js";
+import { EditIcon, PlusIcon, TrashIcon } from "./Icons.jsx";
 
 export default function ThreadsSidebar({
   threads,
@@ -46,9 +48,7 @@ export default function ThreadsSidebar({
       await onRenameThread(threadId, trimmed);
       setEditingId(null);
     } catch (err) {
-      setActionError(
-        err.response?.data?.detail || err.message || "Failed to rename chat"
-      );
+      setActionError(getErrorMessage(err, "Failed to rename chat"));
     } finally {
       setBusyId(null);
     }
@@ -61,9 +61,7 @@ export default function ThreadsSidebar({
       await onDeleteThread(threadId);
       setConfirmDeleteId(null);
     } catch (err) {
-      setActionError(
-        err.response?.data?.detail || err.message || "Failed to delete chat"
-      );
+      setActionError(getErrorMessage(err, "Failed to delete chat"));
     } finally {
       setBusyId(null);
     }
@@ -78,10 +76,7 @@ export default function ThreadsSidebar({
           disabled={disabled}
           className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-medium text-white transition hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
         >
-          <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <line x1="12" y1="5" x2="12" y2="19" />
-            <line x1="5" y1="12" x2="19" y2="12" />
-          </svg>
+          <PlusIcon />
           New Chat
         </button>
 
@@ -134,10 +129,7 @@ export default function ThreadsSidebar({
                   }`}
                 >
                   {isEditing ? (
-                    <form
-                      onSubmit={(e) => handleRenameSubmit(e, thread.thread_id)}
-                      className="space-y-2"
-                    >
+                    <form onSubmit={(e) => handleRenameSubmit(e, thread.thread_id)} className="space-y-2">
                       <input
                         type="text"
                         value={draftTitle}
@@ -228,10 +220,7 @@ export default function ThreadsSidebar({
                             title="Rename chat"
                             className="rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 cursor-pointer"
                           >
-                            <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                              <path d="M12 20h9" />
-                              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                            </svg>
+                            <EditIcon />
                           </button>
                           <button
                             type="button"
@@ -242,10 +231,7 @@ export default function ThreadsSidebar({
                             title="Delete chat"
                             className="rounded p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
                           >
-                            <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                              <polyline points="3 6 5 6 21 6" />
-                              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                            </svg>
+                            <TrashIcon />
                           </button>
                         </div>
                       </div>

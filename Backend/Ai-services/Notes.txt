@@ -19,3 +19,5 @@ Path(__file__) =	Path of current Python file
 .mkdir() =	Create directory
 .glob("*") =	List matching directory entries
 
+---------------------------------------------------------------------------------------
+Whenever you import this Python module, initialize_file_registry() will execute automatically.

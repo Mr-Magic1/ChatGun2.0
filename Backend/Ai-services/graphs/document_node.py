@@ -3,12 +3,11 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from config import GOOGLE_API_KEY
-from graphs.state import ChatState
-from services.file_registry import register_file
+from graphs.state import ChatState, build_prompt_messages
 from tools.docx_tool import generate_docx
 from tools.image_generator import generate_image
 from tools.pdf_tool import generate_pdf
@@ -76,12 +75,10 @@ Rules:
 
 
 async def document_node(state: ChatState) -> dict:
-    recent_messages = state["messages"][-8:]
     try:
-        plan = await document_llm.ainvoke([
-            SystemMessage(content=DOCUMENT_SYSTEM_PROMPT),
-            *recent_messages,
-        ])
+        plan = await document_llm.ainvoke(
+            build_prompt_messages(state, DOCUMENT_SYSTEM_PROMPT, max_recent=8)
+        )
 
         if plan.file_type == "pptx":
             slides = [slide.model_dump() for slide in plan.slides]
@@ -109,7 +106,6 @@ async def document_node(state: ChatState) -> dict:
             else:
                 path = generate_docx(plan.title, content)
 
-        file_id = register_file(path)
         return {
             "messages": [
                 AIMessage(
@@ -118,7 +114,7 @@ async def document_node(state: ChatState) -> dict:
             ],
             "file_path": str(path),
             "file_type": plan.file_type,
-            "file_id": file_id,
+            "file_title": plan.title,
         }
     except Exception as e:
         return {
@@ -127,28 +123,27 @@ async def document_node(state: ChatState) -> dict:
             ],
             "file_path": None,
             "file_type": None,
-            "file_id": None,
+            "file_title": None,
         }
 
 
 async def imageNode(state: ChatState) -> dict:
-    recent_messages = state["messages"][-6:]
     try:
-        prompt_plan = await image_prompt_llm.ainvoke([
-            SystemMessage(content=IMAGE_SYSTEM_PROMPT),
-            *recent_messages,
-        ])
+        prompt_plan = await image_prompt_llm.ainvoke(
+            build_prompt_messages(state, IMAGE_SYSTEM_PROMPT, max_recent=6)
+        )
         refined_prompt = (prompt_plan.prompt or "").strip() or str(state["messages"][-1].content)
         image_path = await generate_image(refined_prompt)
-        file_id = register_file(image_path)
         file_type = Path(image_path).suffix.lower().lstrip(".")
+        raw_user_prompt = " ".join(str(state["messages"][-1].content).split()).strip()
+        image_title = raw_user_prompt[:80] if raw_user_prompt else "Generated Image"
         return {
             "messages": [
                 AIMessage(content="Your image has been generated successfully.")
             ],
             "file_path": str(image_path),
             "file_type": file_type,
-            "file_id": file_id,
+            "file_title": image_title,
         }
     except Exception as e:
         return {
@@ -157,5 +152,5 @@ async def imageNode(state: ChatState) -> dict:
             ],
             "file_path": None,
             "file_type": None,
-            "file_id": None,
+            "file_title": None,
         }

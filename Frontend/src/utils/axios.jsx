@@ -1,7 +1,7 @@
 import axios from "axios";
 
 export const SERVER_URL = (
-  import.meta.env.VITE_SERVER_URL || "http://localhost:8000"
+  import.meta.env.VITE_SERVER_URL || "http://localhost:3000"
 ).replace(/\/+$/, "");
 
 const api = axios.create({
@@ -9,61 +9,165 @@ const api = axios.create({
   timeout: 180000,
 });
 
+const flowListeners = new Set();
+let flowLogs = [];
+
+function emitFlowLog(entry) {
+  flowLogs = [entry, ...flowLogs].slice(0, 40);
+  flowListeners.forEach((fn) => fn(flowLogs));
+}
+
+export function subscribeFlowLogs(listener) {
+  flowListeners.add(listener);
+  listener(flowLogs);
+  return () => flowListeners.delete(listener);
+}
+
+export function clearFlowLogs() {
+  flowLogs = [];
+  flowListeners.forEach((fn) => fn(flowLogs));
+}
+
+function summarizeApiEvent(method, url, data) {
+  if (url.startsWith("/api/chat") && data?.debug_flow) {
+    const f = data.debug_flow;
+    const parts = [
+      `Intent: ${f.intent}`,
+      `Nodes: ${(f.nodes_executed || []).join(" -> ")}`,
+    ];
+    if (f.memory?.summarized_now) parts.push("Summarized >10 msgs");
+    if (f.file_storage) parts.push(`Uploaded ${data.file_type?.toUpperCase()} to Cloudinary`);
+    return parts.join(" • ");
+  }
+  if (url === "/api/threads" && method === "GET") {
+    return `Loaded ${data?.total_threads ?? (data?.threads?.length || 0)} threads from MongoDB`;
+  }
+  if (url.startsWith("/api/threads/") && method === "GET") {
+    const count = data?.messages?.length || 0;
+    const mem = data?.memory;
+    return mem
+      ? `Loaded ${count} msgs • Window ${mem.active_window_count}/${mem.summary_threshold} • Summarized: ${mem.summarized_count}`
+      : `Loaded ${count} messages from MongoDB`;
+  }
+  if (url.startsWith("/api/threads/") && method === "DELETE") {
+    return "Deleted thread + messages (MongoDB) & checkpoints (SQLite)";
+  }
+  if (url === "/api/files" && method === "GET") {
+    return `Listed ${data?.total_files ?? (data?.files?.length || 0)} files from MongoDB`;
+  }
+  if (url.startsWith("/api/files/") && method === "DELETE") {
+    return "Deleted asset (Cloudinary) & metadata (MongoDB)";
+  }
+  if (url.includes("/download")) return "Streamed file download from Cloudinary via Server";
+  if (url === "/api/AI/health") return "Gateway -> AI Service health check OK";
+  return data?.message || "Completed";
+}
+
+if (import.meta.env.DEV) {
+  api.interceptors.request.use((config) => {
+    config.metadata = { startedAt: performance.now() };
+    return config;
+  });
+
+  api.interceptors.response.use(
+    (response) => {
+      const startedAt = response.config?.metadata?.startedAt;
+      const durationMs = startedAt ? Math.round(performance.now() - startedAt) : 0;
+      const method = (response.config?.method || "GET").toUpperCase();
+      const url = response.config?.url || "";
+      const isBlob = response.config?.responseType === "blob";
+      const data = isBlob ? null : response.data;
+
+      emitFlowLog({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: new Date().toLocaleTimeString(),
+        method,
+        url,
+        status: response.status,
+        durationMs,
+        ok: true,
+        summary: summarizeApiEvent(method, url, data),
+        details: data?.debug_flow || (data?.memory ? { memory: data.memory } : null),
+      });
+      return response;
+    },
+    (error) => {
+      const startedAt = error.config?.metadata?.startedAt;
+      const durationMs = startedAt ? Math.round(performance.now() - startedAt) : 0;
+      const method = (error.config?.method || "GET").toUpperCase();
+      const url = error.config?.url || "";
+
+      emitFlowLog({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: new Date().toLocaleTimeString(),
+        method,
+        url,
+        status: error.response?.status || "ERR",
+        durationMs,
+        ok: false,
+        summary: getErrorMessage(error, "Request failed"),
+        details: error.response?.data || null,
+      });
+      return Promise.reject(error);
+    }
+  );
+}
+
+export function getErrorMessage(err, fallback) {
+  return (
+    err?.response?.data?.message ||
+    err?.response?.data?.detail ||
+    err?.message ||
+    fallback
+  );
+}
+
 export async function checkHealth() {
-  const { data } = await api.get("/");
+  const { data } = await api.get("/api/AI/health");
   return data;
 }
 
 export async function sendChatMessage(message, threadId) {
-  const { data } = await api.post("/chat", {
-    message,
-    thread_id: threadId,
-  });
+  const { data } = await api.post("/api/chat", { message, thread_id: threadId });
   return data;
 }
 
 export async function fetchThreads() {
-  const { data } = await api.get("/threads");
+  const { data } = await api.get("/api/threads");
   return data.threads || [];
 }
 
 export async function fetchThreadHistory(threadId) {
-  const { data } = await api.get(`/threads/${encodeURIComponent(threadId)}`);
+  const { data } = await api.get(`/api/threads/${encodeURIComponent(threadId)}`);
   return data;
 }
 
 export async function renameThread(threadId, title) {
-  const { data } = await api.patch(`/threads/${encodeURIComponent(threadId)}`, {
-    title,
-  });
+  const { data } = await api.patch(`/api/threads/${encodeURIComponent(threadId)}`, { title });
   return data.thread;
 }
 
 export async function deleteThread(threadId) {
-  const { data } = await api.delete(`/threads/${encodeURIComponent(threadId)}`);
+  const { data } = await api.delete(`/api/threads/${encodeURIComponent(threadId)}`);
   return data;
 }
 
 export async function fetchGeneratedFiles() {
-  const { data } = await api.get("/files");
+  const { data } = await api.get("/api/files");
   return data.files || [];
 }
 
 export async function deleteGeneratedFile(fileId) {
-  const { data } = await api.delete(`/files/${encodeURIComponent(fileId)}`);
+  const { data } = await api.delete(`/api/files/${encodeURIComponent(fileId)}`);
   return data;
 }
 
 export function getPreviewUrl(fileId) {
-  return `${SERVER_URL}/files/${encodeURIComponent(fileId)}/preview`;
+  return `${SERVER_URL}/api/files/${encodeURIComponent(fileId)}/preview`;
 }
 
-export function getDownloadUrl(filename) {
-  return `${SERVER_URL}/files/${encodeURIComponent(filename)}`;
-}
-
-export async function triggerFileDownload(filename) {
-  const response = await api.get(`/files/${encodeURIComponent(filename)}`, {
+export async function triggerFileDownload(fileId, filename = "download") {
+  const response = await api.get(`/api/files/${encodeURIComponent(fileId)}/download`, {
     responseType: "blob",
   });
   const blobUrl = URL.createObjectURL(response.data);

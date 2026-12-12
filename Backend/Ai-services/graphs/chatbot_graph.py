@@ -1,33 +1,19 @@
 
-from langchain_google_genai import ChatGoogleGenerativeAI
-
 import ast
 import operator
-
 from typing import Literal
+
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
-from config import GOOGLE_API_KEY
-from graphs.state import ChatState
-
-from langchain_core.messages import (
-    AIMessage,
-    HumanMessage,
-    SystemMessage
-)
-
-from langgraph.graph import StateGraph, START, END
-
-from graphs.document_node import document_node, imageNode
-
-
-# ============================================================
-# LLM CONFIGURATION
-# ============================================================
-
-llm = ChatGoogleGenerativeAI(
-    model="gemini-3.5-flash-lite",
-    google_api_key=GOOGLE_API_KEY,
+from graphs.document_node import document_node, imageNode, llm
+from graphs.state import (
+    KEEP_RECENT_MESSAGES,
+    SUMMARY_THRESHOLD,
+    ChatState,
+    build_prompt_messages,
+    get_unsummarized_messages,
 )
 
 
@@ -223,23 +209,13 @@ IMPORTANT RULES
 6. Never invent an action that the user did not request.
 """
 
-    # Use recent conversation context
-    conversation = state["messages"][-8:]
-
     try:
-
-        result = await intent_llm.ainvoke([
-            SystemMessage(content=system_prompt),
-            *conversation
-        ])
-
+        result = await intent_llm.ainvoke(
+            build_prompt_messages(state, system_prompt, max_recent=8)
+        )
         intent = result.intent
-
     except Exception as e:
-
         print("Intent classification error:", e)
-
-        # Safe fallback
         intent = "chat"
 
     print("Detected intent:", intent)
@@ -248,7 +224,8 @@ IMPORTANT RULES
         "intent": intent,
         "file_path": None,
         "file_type": None,
-        "file_id": None,
+        "file_title": None,
+        "summarized_now": False,
     }
 
 
@@ -267,10 +244,9 @@ If the user asks about your capabilities, let them know you can also perform cal
 async def chatNode(state: ChatState) -> dict:
 
     response = ""
-    async for chunk in llm.astream([
-        SystemMessage(content=CHAT_SYSTEM_PROMPT),
-        *state["messages"][-20:],
-    ]):
+    async for chunk in llm.astream(
+        build_prompt_messages(state, CHAT_SYSTEM_PROMPT, max_recent=SUMMARY_THRESHOLD)
+    ):
         if isinstance(chunk.content, str):
             response += chunk.content
         elif isinstance(chunk.content, list):
@@ -387,10 +363,9 @@ async def calculator_node(state: ChatState) -> dict:
         response = f"Result: {result}"
     except Exception:
         try:
-            plan = await calc_llm.ainvoke([
-                SystemMessage(content=CALC_SYSTEM_PROMPT),
-                *state["messages"][-6:],
-            ])
+            plan = await calc_llm.ainvoke(
+                build_prompt_messages(state, CALC_SYSTEM_PROMPT, max_recent=6)
+            )
             if plan.expression:
                 result = safe_calculate(plan.expression.strip())
                 response = f"Result: {result}"
@@ -426,50 +401,103 @@ Keep your reply brief and friendly.
 """.strip()
 
 
+FALLBACK_DEFAULT_REPLY = (
+    "Sorry, I couldn't understand your request. I can help with general chat, "
+    "calculations, document generation (PDF, DOCX, PPTX), and image generation."
+)
+
+
 async def fallBackNode(state: ChatState) -> dict:
     try:
-        msg = await llm.ainvoke([
-            SystemMessage(content=FALLBACK_SYSTEM_PROMPT),
-            *state["messages"][-4:],
-        ])
-        content = msg.content if isinstance(msg.content, str) and msg.content.strip() else (
-            "Sorry, I couldn't understand your request. I can help with general chat, "
-            "calculations, document generation (PDF, DOCX, PPTX), and image generation."
+        msg = await llm.ainvoke(
+            build_prompt_messages(state, FALLBACK_SYSTEM_PROMPT, max_recent=4)
         )
+        content = msg.content.strip() if isinstance(msg.content, str) and msg.content.strip() else FALLBACK_DEFAULT_REPLY
     except Exception:
-        content = (
-            "Sorry, I couldn't understand your request. I can help with general chat, "
-            "calculations, document generation (PDF, DOCX, PPTX), and image generation."
+        content = FALLBACK_DEFAULT_REPLY
+
+    return {"messages": [AIMessage(content=content)]}
+
+
+# ============================================================
+# SUMMARIZATION NODE (SHORT-TERM MEMORY)
+# ============================================================
+
+SUMMARIZE_SYSTEM_PROMPT = """
+You are a concise conversation memory summarizer for ChatGun.
+
+Combine the existing summary (if provided) with the new messages into one clear, compact summary.
+Preserve:
+- User's goals, preferences, name, and constraints
+- Key facts, numbers/calculation results, and decisions
+- Any documents or images generated and their topics
+
+Keep it under 180 words and omit filler greetings.
+""".strip()
+
+
+def _format_messages_for_summary(messages: list) -> str:
+    lines = []
+    for msg in messages:
+        role = "User" if isinstance(msg, HumanMessage) or getattr(msg, "type", "") == "human" else "Assistant"
+        content = msg.content
+        if isinstance(content, list):
+            content = " ".join(
+                block.get("text", "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            )
+        text = str(content or "").strip()
+        if text:
+            lines.append(f"{role}: {text}")
+    return "\n".join(lines)
+
+
+async def summarize_node(state: ChatState) -> dict:
+    summarized_count = state.get("summarized_count") or 0
+    unsummarized = get_unsummarized_messages(state)
+    split_at = len(unsummarized) - KEEP_RECENT_MESSAGES
+    if split_at <= 0:
+        return {"summarized_now": False}
+
+    to_summarize = unsummarized[:split_at]
+    existing_summary = (state.get("summary") or "").strip()
+    transcript = _format_messages_for_summary(to_summarize)
+
+    prompt_parts = []
+    if existing_summary:
+        prompt_parts.append(f"Existing summary:\n{existing_summary}")
+    prompt_parts.append(f"New messages to condense:\n{transcript}")
+
+    try:
+        res = await llm.ainvoke([
+            SystemMessage(content=SUMMARIZE_SYSTEM_PROMPT),
+            HumanMessage(content="\n\n".join(prompt_parts)),
+        ])
+        new_summary = res.content if isinstance(res.content, str) else existing_summary
+        new_summary = (new_summary or existing_summary).strip()
+    except Exception as e:
+        print("Summarization error:", e)
+        new_summary = (
+            f"{existing_summary}\n{transcript}".strip()[-800:]
+            if transcript
+            else existing_summary
         )
 
     return {
-        "messages": [
-            AIMessage(content=content)
-        ]
+        "summary": new_summary,
+        "summarized_count": summarized_count + split_at,
+        "summarized_now": True,
     }
 
 
-# ============================================================
-# ROUTING
-# ============================================================
-
 def route_intent(state: ChatState):
-
     intent = state["intent"]
+    return intent if intent in ("chat", "calculation", "document", "image") else "unknown"
 
-    if intent == "chat":
-        return "chat"
 
-    elif intent == "calculation":
-        return "calculation"
-
-    elif intent == "document":
-        return "document"
-
-    elif intent == "image":
-        return "image"
-
-    return "unknown"
+def should_summarize(state: ChatState):
+    return "summarize" if len(get_unsummarized_messages(state)) > SUMMARY_THRESHOLD else "done"
 
 
 # ============================================================
@@ -485,6 +513,7 @@ graph.add_node("calculation", calculator_node)
 graph.add_node("unknown", fallBackNode)
 graph.add_node("document", document_node)
 graph.add_node("image", imageNode)
+graph.add_node("summarize", summarize_node)
 
 
 # Starting edge
@@ -505,12 +534,18 @@ graph.add_conditional_edges(
 )
 
 
-# Connect nodes to END
-graph.add_edge("chat", END)
-graph.add_edge("calculation", END)
-graph.add_edge("unknown", END)
-graph.add_edge("document", END)
-graph.add_edge("image", END)
+# After each worker, summarize older messages if unsummarized > SUMMARY_THRESHOLD (10)
+for worker in ("chat", "calculation", "unknown", "document", "image"):
+    graph.add_conditional_edges(
+        worker,
+        should_summarize,
+        {
+            "summarize": "summarize",
+            "done": END,
+        }
+    )
+
+graph.add_edge("summarize", END)
 
 
 # ============================================================
@@ -518,7 +553,7 @@ graph.add_edge("image", END)
 # ============================================================
 
 def build_chatbot(checkpointer):
-
+    print(graph)
     return graph.compile(
         checkpointer=checkpointer
     )
