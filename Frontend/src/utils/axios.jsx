@@ -53,8 +53,10 @@ function summarizeApiEvent(method, url, data) {
     return "Deleted thread + messages (MongoDB) & checkpoints (SQLite)";
   }
   if (url === "/api/files/upload" && method === "POST") {
-    const chunks = data?.rag?.chunks_indexed || 0;
-    return `Uploaded ${data?.file?.filename || "file"} to Cloudinary • RAG indexed ${chunks} chunks`;
+    const name = data?.file?.filename || "file";
+    return data?.reused
+      ? `${name} was already in your library`
+      : `Uploaded ${name} • indexed ${data?.file?.rag_chunks || 0} chunks`;
   }
   if (url === "/api/files" && method === "GET") {
     return `Listed ${data?.total_files ?? (data?.files?.length || 0)} files from MongoDB`;

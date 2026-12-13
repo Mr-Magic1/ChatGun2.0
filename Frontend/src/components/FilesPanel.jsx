@@ -23,6 +23,7 @@ const FILTERS = [
 export default function FilesPanel({
   files,
   activeThreadId,
+  attachedFiles,
   loading,
   error,
   onRefresh,
@@ -40,7 +41,10 @@ export default function FilesPanel({
   const filteredFiles = useMemo(() => {
     const query = search.trim().toLowerCase();
     return files.filter((file) => {
-      if (scope === "thread" && file.thread_id !== activeThreadId) return false;
+      const inThisChat =
+        file.thread_id === activeThreadId ||
+        attachedFiles.some((item) => item.file_id === file.file_id);
+      if (scope === "thread" && !inThisChat) return false;
       const type = (file.file_type || "").toLowerCase();
       if (filter === "uploaded" && file.source !== "uploaded") return false;
       if (filter === "generated" && file.source === "uploaded") return false;
@@ -56,7 +60,7 @@ export default function FilesPanel({
         type.includes(query)
       );
     });
-  }, [files, scope, activeThreadId, filter, search]);
+  }, [files, scope, activeThreadId, attachedFiles, filter, search]);
 
   const handleDownload = async (file) => {
     setActionError("");

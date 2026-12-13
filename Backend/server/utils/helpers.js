@@ -4,29 +4,18 @@ export function escapeRegex(value) {
     .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function sendError(res, label, err, fallbackMessage, status = 500) {
-  console.error(`${label}:`, err.response?.data || err.message);
-  return res.status(status).json({
-    success: false,
-    message: fallbackMessage,
-    error: err.message,
-  });
-}
-
 export function formatFileRecord(doc) {
   return {
     file_id: doc.fileId,
-    thread_id: doc.threadId,
+    thread_id: doc.threadId || null,
     filename: doc.filename,
     display_name: doc.displayName || doc.filename,
     file_type: doc.fileType,
     mime_type: doc.mimeType,
     file_size: doc.fileSize,
     source: doc.source || "generated",
-    rag_indexed: Boolean(doc.ragIndexed),
+    rag_indexed: doc.ragChunks > 0,
     rag_chunks: doc.ragChunks || 0,
-    storage_provider: doc.storageProvider,
-    cloud_url: doc.cloudUrl,
     download_url: `/api/files/${doc.fileId}/download`,
     preview_url: `/api/files/${doc.fileId}/preview`,
     created_at: doc.createdAt,
@@ -64,6 +53,7 @@ export function formatMessage(doc) {
       file_id: s.fileId,
       filename: s.filename,
       file_type: s.fileType,
+      page: s.page,
     })),
     created_at: doc.createdAt,
   };

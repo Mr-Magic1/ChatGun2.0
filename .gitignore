@@ -108,7 +108,12 @@ temp/
 # =====================================
 *.sqlite
 *.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 *.db
+Backend/Ai-services/data/
+Backend/mcp-server/generated/
+Backend/Ai-services/generated_files/
 
 # =====================================
 # Deployment

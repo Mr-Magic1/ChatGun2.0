@@ -7,6 +7,10 @@ const messageSchema = new mongoose.Schema(
       required: true,
       unique: true,
     },
+    userId: {
+      type: String,
+      required: true,
+    },
     threadId: {
       type: String,
       required: true,
@@ -59,6 +63,7 @@ const messageSchema = new mongoose.Schema(
           fileId: String,
           filename: String,
           fileType: String,
+          page: Number,
         },
       ],
       default: [],

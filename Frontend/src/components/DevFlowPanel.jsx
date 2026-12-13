@@ -17,8 +17,8 @@ export default function DevFlowPanel({
   const selectedLog = logs.find((l) => l.id === selectedId) || logs[0] || null;
   const totalCheckpoint = memoryStats?.total_messages ?? mongoMessageCount;
   const summarizedCount = memoryStats?.summarized_count ?? 0;
-  const activeWindow = memoryStats?.active_window_count ?? Math.min(totalCheckpoint, 10);
-  const threshold = memoryStats?.summary_threshold ?? 10;
+  const activeWindow = memoryStats?.active_window_count ?? Math.min(totalCheckpoint, 12);
+  const threshold = memoryStats?.summary_threshold ?? 12;
   const summaryText = memoryStats?.summary || "";
 
   return (
@@ -140,7 +140,7 @@ export default function DevFlowPanel({
               </li>
               <li>
                 <span className="text-slate-400">Short-Term Memory:</span>{" "}
-                SQLite (<code>chatgun_checkpoints.sqlite</code>) — {totalCheckpoint} total,{" "}
+                SQLite (<code>data/checkpoints.sqlite</code>) — {totalCheckpoint} total,{" "}
                 {activeWindow} recent, {summarizedCount} summarized (triggers &gt;{threshold})
               </li>
               <li>

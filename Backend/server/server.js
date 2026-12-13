@@ -5,6 +5,8 @@ import express from "express";
 import morgan from "morgan";
 
 import dbConnect from "./config/db.js";
+import { currentUser } from "./middleware/currentUser.js";
+import { errorHandler } from "./middleware/errorHandler.js";
 import chatRoutes from "./routes/chatRoutes.js";
 import fileRoutes from "./routes/fileRoutes.js";
 import aiHealthRouter from "./routes/testRoute.js";
@@ -39,9 +41,11 @@ app.get("/", (req, res) => {
 });
 
 app.use("/api/AI", aiHealthRouter);
+app.use("/api", currentUser);
 app.use("/api/chat", chatRoutes);
 app.use("/api/threads", threadRoutes);
 app.use("/api/files", fileRoutes);
+app.use(errorHandler); // keep last
 
 await dbConnect();
 

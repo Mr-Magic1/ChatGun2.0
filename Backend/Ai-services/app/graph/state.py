@@ -1,0 +1,45 @@
+from typing import Annotated, Literal, TypedDict
+
+from langgraph.channels import UntrackedValue
+from langgraph.graph import MessagesState
+
+Route = Literal["chat", "document", "image", "calculate"]
+FileMode = Literal["none", "search", "whole"]
+
+
+class FileRef(TypedDict):
+    id: str
+    name: str
+
+
+class Source(TypedDict):
+    file_id: str
+    name: str
+    page: int | None
+
+
+class Artifact(TypedDict):
+    path: str
+    title: str
+    file_type: str
+    mime_type: str
+
+
+class ChatState(MessagesState):
+    # memory: kept across turns (messages comes from MessagesState)
+    summary: str
+
+    # input: sent by the gateway on every turn
+    user_id: str
+    files: list[FileRef]          # PDFs attached to this chat
+
+    # router output
+    route: Route
+    file_mode: FileMode
+    query: str                    # request rewritten to stand on its own
+
+    # turn output
+    context: Annotated[str, UntrackedValue]   # retrieved text, never checkpointed
+    sources: list[Source]
+    artifact: Artifact | None
+    memory_updated: bool

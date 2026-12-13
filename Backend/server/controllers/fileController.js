@@ -1,0 +1,48 @@
+import * as files from "../services/fileService.js";
+import { getCloudFileStream } from "../services/storage.js";
+import { formatFileRecord } from "../utils/helpers.js";
+import { HttpError } from "../utils/httpError.js";
+
+const INLINE = new Set(["pdf", "jpg", "jpeg", "png", "webp"]);
+
+export async function listLibrary(req, res) {
+  const docs = await files.listFiles(req.userId);
+  res.json({ success: true, total_files: docs.length, files: docs.map(formatFileRecord) });
+}
+
+// Upload a PDF; with thread_id it is also attached to that chat
+export async function uploadFile(req, res) {
+  const { file, reused } = await files.addPdf(req.userId, req.file);
+  const threadId = req.body?.thread_id;
+  const attached = threadId ? await files.attachFiles(req.userId, threadId, [file.fileId]) : [];
+  res.status(reused ? 200 : 201).json({
+    success: true,
+    reused,
+    file: formatFileRecord(file),
+    attached: attached.map(formatFileRecord),
+  });
+}
+
+async function send(req, res, disposition) {
+  const file = await files.findFile(req.userId, req.params.id);
+  if (disposition === "inline" && !INLINE.has(file.fileType)) {
+    throw new HttpError(415, "Preview is not supported for this file type");
+  }
+  const stream = await getCloudFileStream(file);
+  if (!stream) throw new HttpError(404, "File is missing from storage");
+  res.set({
+    "Content-Type": file.mimeType, // set by our own code, never by the uploader
+    "Content-Disposition": `${disposition}; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+    "X-Content-Type-Options": "nosniff",
+  });
+  stream.on("error", () => res.destroy());
+  stream.pipe(res);
+}
+
+export const previewFile = (req, res) => send(req, res, "inline");
+export const downloadFile = (req, res) => send(req, res, "attachment");
+
+export async function deleteFile(req, res) {
+  await files.removeFile(req.userId, req.params.id);
+  res.json({ success: true, file_id: req.params.id });
+}

@@ -5,6 +5,7 @@ import {
   isImageType,
   isPreviewableType,
 } from "../utils/fileHelpers.js";
+import AttachedFiles from "./AttachedFiles.jsx";
 import { UploadIcon } from "./Icons.jsx";
 
 const STARTER_PROMPTS = [
@@ -159,6 +160,9 @@ export default function ChatArea({
   onSend,
   onUploadFile,
   onPreviewFile,
+  attachedFiles,
+  onDetachFile,
+  onOpenLibrary,
 }) {
   const [input, setInput] = useState("");
   const endRef = useRef(null);
@@ -293,10 +297,11 @@ export default function ChatArea({
                           </span>
                           {msg.rag_sources.map((src) => (
                             <span
-                              key={src.file_id || src.filename}
+                              key={`${src.file_id}-${src.page ?? "all"}`}
                               className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600"
                             >
                               {src.filename}
+                              {src.page ? `, p. ${src.page}` : ""}
                             </span>
                           ))}
                         </div>
@@ -313,6 +318,12 @@ export default function ChatArea({
 
       {/* Input */}
       <div className="border-t border-slate-200 bg-white px-4 py-3 sm:px-6">
+        <AttachedFiles
+          files={attachedFiles}
+          disabled={sending || uploading || loadingThread}
+          onDetach={onDetachFile}
+          onOpenLibrary={onOpenLibrary}
+        />
         <form
           onSubmit={handleSubmit}
           className="mx-auto flex max-w-3xl items-end gap-2"
@@ -321,14 +332,14 @@ export default function ChatArea({
             ref={fileInputRef}
             type="file"
             onChange={handleFileChange}
-            accept=".pdf,.docx,.pptx,.txt,.md,.csv,.json,.py,.js,.ts,image/*,video/*,audio/*"
+            accept=".pdf,application/pdf"
             className="hidden"
           />
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={sending || loadingThread || uploading}
-            title="Upload PDF, PPTX, DOCX, image, video, audio, or text for RAG"
+            title="Upload a PDF"
             className="inline-flex h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
           >
             <UploadIcon />

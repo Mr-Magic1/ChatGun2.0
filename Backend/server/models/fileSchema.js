@@ -2,79 +2,27 @@ import mongoose from "mongoose";
 
 const fileSchema = new mongoose.Schema(
   {
-    fileId: {
-      type: String,
-      required: true,
-      unique: true,
-      index: true,
-    },
-    threadId: {
-      type: String,
-      default: null,
-      index: true,
-    },
-    filename: {
-      type: String,
-      required: true,
-      trim: true,
-    },
-    displayName: {
-      type: String,
-      default: "",
-      trim: true,
-    },
-    fileType: {
-      type: String,
-      required: true,
-      lowercase: true,
-      trim: true,
-      index: true,
-    },
-    mimeType: {
-      type: String,
-      required: true,
-    },
-    fileSize: {
-      type: Number,
-      required: true,
-      min: 0,
-    },
-    storageProvider: {
-      type: String,
-      default: "cloudinary",
-    },
-    source: {
-      type: String,
-      enum: ["generated", "uploaded"],
-      default: "generated",
-      index: true,
-    },
-    ragIndexed: {
-      type: Boolean,
-      default: false,
-    },
-    ragChunks: {
-      type: Number,
-      default: 0,
-      min: 0,
-    },
-    storagePath: {
-      type: String,
-      required: true,
-    },
-    cloudUrl: {
-      type: String,
-      required: true,
-    },
+    fileId: { type: String, required: true, unique: true },
+    userId: { type: String, required: true },
+    filename: { type: String, required: true, trim: true },
+    displayName: { type: String, default: "" },
+    fileType: { type: String, required: true, lowercase: true },
+    mimeType: { type: String, required: true },
+    fileSize: { type: Number, required: true },
+    source: { type: String, enum: ["uploaded", "generated"], required: true },
+    threadId: String, // generated files only: the chat that created it
+    sha256: String, // uploads only: detects the same PDF uploaded twice
+    ragChunks: { type: Number, default: 0 },
+    storagePath: { type: String, required: true },
+    cloudUrl: { type: String, required: true },
   },
-  {
-    timestamps: true,
-  }
+  { timestamps: true }
 );
 
-fileSchema.index({ createdAt: -1 });
-fileSchema.index({ threadId: 1, createdAt: -1 });
+fileSchema.index({ userId: 1, createdAt: -1 });
+fileSchema.index(
+  { userId: 1, sha256: 1 },
+  { unique: true, partialFilterExpression: { sha256: { $exists: true } } }
+);
 
-const GeneratedFile = mongoose.model("GeneratedFile", fileSchema);
-
-export default GeneratedFile;
+export default mongoose.model("GeneratedFile", fileSchema);

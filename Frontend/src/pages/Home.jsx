@@ -4,7 +4,9 @@ import DevFlowPanel from "../components/DevFlowPanel.jsx";
 import FilePreviewModal from "../components/FilePreviewModal.jsx";
 import FilesPanel from "../components/FilesPanel.jsx";
 import { PlusIcon, SidebarIcon } from "../components/Icons.jsx";
+import LibraryPicker from "../components/LibraryPicker.jsx";
 import ThreadsSidebar from "../components/ThreadsSidebar.jsx";
+import { useChatFiles } from "../hooks/useChatFiles.js";
 import {
   checkHealth,
   deleteGeneratedFile,
@@ -60,6 +62,9 @@ export default function Home() {
   const [loadingThread, setLoadingThread] = useState(false);
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const chatFiles = useChatFiles(activeThreadId);
+  const rememberFiles = chatFiles.remember;
 
   const [threads, setThreads] = useState([]);
   const [threadsLoading, setThreadsLoading] = useState(true);
@@ -112,6 +117,7 @@ export default function Home() {
       setActiveThreadTitle(data.thread?.title || "Chat");
       setMemoryCount(data.memory_message_count ?? (data.messages?.length || 0));
       setMemoryStats(data.memory || null);
+      rememberFiles(threadId, data.files || []);
     } catch {
       setMessages([]);
       setActiveThreadTitle("New Chat");
@@ -120,7 +126,7 @@ export default function Home() {
     } finally {
       setLoadingThread(false);
     }
-  }, []);
+  }, [rememberFiles]);
 
   useEffect(() => {
     let cancelled = false;
@@ -275,25 +281,7 @@ export default function Home() {
     setUploading(true);
     try {
       const res = await uploadFileForRag(file, activeThreadId);
-      const chunks = res.rag?.chunks_indexed || 0;
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: createId(),
-          role: "assistant",
-          intent: "rag",
-          content: chunks > 0
-            ? `Uploaded **${file.name}** to cloud storage and indexed **${chunks} chunks** for RAG. You can now ask questions about it.`
-            : `Uploaded **${file.name}** to cloud storage.`,
-          file_id: res.file?.file_id,
-          file_type: res.file?.file_type,
-          file_name: res.file?.filename,
-          display_name: res.file?.display_name,
-          cloud_url: res.file?.cloud_url,
-          preview_url: res.file?.preview_url,
-          download_url: res.file?.download_url,
-        },
-      ]);
+      chatFiles.remember(activeThreadId, res.attached || []);
       await Promise.all([loadFiles(), loadThreads()]);
     } catch (err) {
       setMessages((prev) => [
@@ -308,6 +296,11 @@ export default function Home() {
     } finally {
       setUploading(false);
     }
+  };
+
+  const handleAttach = async (fileIds) => {
+    await chatFiles.attach(fileIds);
+    await loadThreads();
   };
 
   const handleRenameThread = async (threadId, title) => {
@@ -331,6 +324,10 @@ export default function Home() {
   const handleDeleteFile = async (fileId) => {
     await deleteGeneratedFile(fileId);
     setFiles((prev) => prev.filter((item) => item.file_id !== fileId));
+    rememberFiles(
+      activeThreadId,
+      chatFiles.attached.filter((item) => item.file_id !== fileId)
+    );
     if (previewFile?.file_id === fileId) setPreviewFile(null);
   };
 
@@ -443,6 +440,9 @@ export default function Home() {
             uploading={uploading}
             onSend={handleSend}
             onUploadFile={handleUploadFile}
+            attachedFiles={chatFiles.attached}
+            onDetachFile={chatFiles.detach}
+            onOpenLibrary={() => setLibraryOpen(true)}
             onPreviewFile={setPreviewFile}
           />
         </section>
@@ -455,6 +455,7 @@ export default function Home() {
           <FilesPanel
             files={files}
             activeThreadId={activeThreadId}
+            attachedFiles={chatFiles.attached}
             loading={filesLoading}
             error={filesError}
             onRefresh={loadFiles}
@@ -476,6 +477,15 @@ export default function Home() {
       )}
 
       <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
+
+      {libraryOpen && (
+        <LibraryPicker
+          files={files}
+          attached={chatFiles.attached}
+          onAttach={handleAttach}
+          onClose={() => setLibraryOpen(false)}
+        />
+      )}
     </div>
   );
 }
