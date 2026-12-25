@@ -3,6 +3,7 @@ from langgraph.graph import END, START, StateGraph
 from app.config import MAX_MESSAGES
 from app.graph.nodes.calculate import calculate
 from app.graph.nodes.chat import chat
+from app.graph.nodes.database import database
 from app.graph.nodes.document import document
 from app.graph.nodes.image import image
 from app.graph.nodes.retrieve import retrieve
@@ -10,7 +11,13 @@ from app.graph.nodes.router import router
 from app.graph.nodes.summarize import summarize
 from app.graph.state import ChatState
 
-WORKERS = {"chat": chat, "document": document, "image": image, "calculate": calculate}
+WORKERS = {
+    "chat": chat,
+    "document": document,
+    "image": image,
+    "calculate": calculate,
+    "database": database,
+}
 
 
 def after_router(state: ChatState) -> str:

@@ -6,8 +6,8 @@ const fileSchema = new mongoose.Schema(
     userId: { type: String, required: true },
     filename: { type: String, required: true, trim: true },
     displayName: { type: String, default: "" },
-    fileType: { type: String, required: true, lowercase: true },
-    mimeType: { type: String, required: true },
+    fileType: { type: String, required: true, lowercase: true }, // File type generally describes the format or category of a file.
+    mimeType: { type: String, required: true },   // MIME type is a standardized string that identifies the data format. e.g resume.pdf application/pdf
     fileSize: { type: Number, required: true },
     source: { type: String, enum: ["uploaded", "generated"], required: true },
     threadId: String, // generated files only: the chat that created it
@@ -19,6 +19,7 @@ const fileSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Purpose: Quickly fetch files belonging to a particular user, sorted from newest to oldest
 fileSchema.index({ userId: 1, createdAt: -1 });
 fileSchema.index(
   { userId: 1, sha256: 1 },

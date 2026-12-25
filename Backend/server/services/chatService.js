@@ -52,6 +52,7 @@ export async function finishTurn({ userId, thread, message, done }) {
         fileType: "pdf",
         page: s.page,
       })),
+      pendingApprovals: done.pending_approvals || [],
     },
   ]);
 
@@ -91,6 +92,7 @@ export async function finishTurn({ userId, thread, message, done }) {
       file_type: "pdf",
       page: s.page,
     })),
+    pending_approvals: done.pending_approvals || [],
     debug_flow: { intent, nodes_executed: done.nodes_executed, memory },
   };
 }

@@ -69,7 +69,7 @@ async def run_turn(graph, body: ChatRequest):
                     text = str(update["messages"][-1].text)
                     if text:
                         yield sse("token", {"text": text})
-                elif node in ("document", "image", "calculate"):
+                elif node in ("document", "image", "calculate", "database"):
                     text = str(update["messages"][-1].text)
                     yield sse("token", {"text": text})
 
@@ -79,6 +79,7 @@ async def run_turn(graph, body: ChatRequest):
             "route": state["route"],
             "sources": state.get("sources", []),
             "artifact": read_artifact(state.get("artifact")),
+            "pending_approvals": state.get("pending_approvals", []),
             "memory": {
                 "messages_in_window": len(state["messages"]),
                 "summary": state.get("summary", ""),

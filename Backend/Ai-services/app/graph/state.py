@@ -3,7 +3,7 @@ from typing import Annotated, Literal, TypedDict
 from langgraph.channels import UntrackedValue
 from langgraph.graph import MessagesState
 
-Route = Literal["chat", "document", "image", "calculate"]
+Route = Literal["chat", "document", "image", "calculate", "database"]
 FileMode = Literal["none", "search", "whole"]
 
 
@@ -42,4 +42,5 @@ class ChatState(MessagesState):
     context: Annotated[str, UntrackedValue]   # retrieved text, never checkpointed
     sources: list[Source]
     artifact: Artifact | None
+    pending_approvals: list[dict]
     memory_updated: bool

@@ -65,6 +65,18 @@ function summarizeApiEvent(method, url, data) {
     return "Deleted asset (Cloudinary) & metadata (MongoDB)";
   }
   if (url.includes("/download")) return "Streamed file download from Cloudinary via Server";
+  if (url.startsWith("/api/db/approvals/") && url.endsWith("/approve")) {
+    return "Approved & executed MongoDB write via MCP HITL";
+  }
+  if (url.startsWith("/api/db/approvals/") && url.endsWith("/reject")) {
+    return "Rejected pending MongoDB write via MCP HITL";
+  }
+  if (url.startsWith("/api/db/approvals")) {
+    return `Loaded ${data?.count ?? (data?.approvals?.length || 0)} MongoDB HITL approvals`;
+  }
+  if (url.startsWith("/api/db/audit")) {
+    return `Loaded ${data?.count ?? (data?.entries?.length || 0)} MongoDB HITL audit entries`;
+  }
   if (url === "/api/AI/health") return "Gateway -> AI Service health check OK";
   return data?.message || "Completed";
 }
@@ -277,6 +289,32 @@ export async function triggerFileDownload(fileId, filename = "download") {
   link.click();
   link.remove();
   URL.revokeObjectURL(blobUrl);
+}
+
+export async function fetchDbApprovals(status = "all", limit = 100) {
+  const { data } = await api.get("/api/db/approvals", { params: { status, limit } });
+  return data;
+}
+
+export async function fetchDbAudit(limit = 25) {
+  const { data } = await api.get("/api/db/audit", { params: { limit } });
+  return data;
+}
+
+export async function approveDbWrite(approvalId, { confirmId = "", note = "" } = {}) {
+  const { data } = await api.post(
+    `/api/db/approvals/${encodeURIComponent(approvalId)}/approve`,
+    { confirm: true, confirm_id: confirmId, note }
+  );
+  return data;
+}
+
+export async function rejectDbWrite(approvalId, note = "") {
+  const { data } = await api.post(
+    `/api/db/approvals/${encodeURIComponent(approvalId)}/reject`,
+    { note }
+  );
+  return data;
 }
 
 export default api;

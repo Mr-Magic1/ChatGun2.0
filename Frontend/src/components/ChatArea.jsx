@@ -6,6 +6,7 @@ import {
   isPreviewableType,
 } from "../utils/fileHelpers.js";
 import AttachedFiles from "./AttachedFiles.jsx";
+import DbApprovalCard from "./DbApprovalCard.jsx";
 import { UploadIcon } from "./Icons.jsx";
 
 const STARTER_PROMPTS = [
@@ -163,6 +164,8 @@ export default function ChatArea({
   attachedFiles,
   onDetachFile,
   onOpenLibrary,
+  onApproveDbWrite,
+  onRejectDbWrite,
 }) {
   const [input, setInput] = useState("");
   const endRef = useRef(null);
@@ -224,7 +227,7 @@ export default function ChatArea({
                 What can I help you with?
               </h2>
               <p className="mt-1.5 max-w-md text-sm text-slate-500">
-                Chat, solve math, create PDF/DOCX/PPTX documents, or generate images. All created files appear in the Generated Files panel.
+                Chat, solve math, query local MongoDB (with HITL approval for writes), create PDF/DOCX/PPTX documents, or generate images. All created files appear in the Generated Files panel.
               </p>
 
               <div className="mt-6 grid w-full max-w-xl grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -289,6 +292,18 @@ export default function ChatArea({
                           message={msg}
                           onPreview={onPreviewFile}
                         />
+                      )}
+                      {!isUser && msg.pending_approvals?.length > 0 && (
+                        <div className="space-y-2">
+                          {msg.pending_approvals.map((approval) => (
+                            <DbApprovalCard
+                              key={approval.approval_id}
+                              approval={approval}
+                              onApprove={onApproveDbWrite}
+                              onReject={onRejectDbWrite}
+                            />
+                          ))}
+                        </div>
                       )}
                       {!isUser && msg.rag_sources?.length > 0 && (
                         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">

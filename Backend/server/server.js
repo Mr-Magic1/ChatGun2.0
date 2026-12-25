@@ -8,6 +8,7 @@ import dbConnect from "./config/db.js";
 import { currentUser } from "./middleware/currentUser.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import chatRoutes from "./routes/chatRoutes.js";
+import dbRoutes from "./routes/dbRoutes.js";
 import fileRoutes from "./routes/fileRoutes.js";
 import aiHealthRouter from "./routes/testRoute.js";
 import threadRoutes from "./routes/threadRoutes.js";
@@ -20,17 +21,13 @@ export const app = express();
 app.use(express.json({ limit: "2mb" }));
 app.use(
   cors({
-    origin(origin, callback) {
-      if (!origin) return callback(null, true);
-      if (
-        origin === process.env.FRONTEND_URL ||
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
-      ) {
-        return callback(null, true);
-      }
-      return callback(new Error("Not allowed by CORS"));
-    },
-    credentials: true,
+    origin: [
+      process.env.FRONTEND_URL,
+      "http://localhost:5173",
+      "http://localhost:3000",
+      "http://127.0.0.1:5173"
+    ],
+    credentials: true
   })
 );
 app.use(cookieParser());
@@ -43,6 +40,7 @@ app.get("/", (req, res) => {
 app.use("/api/AI", aiHealthRouter);
 app.use("/api", currentUser);
 app.use("/api/chat", chatRoutes);
+app.use("/api/db", dbRoutes);
 app.use("/api/threads", threadRoutes);
 app.use("/api/files", fileRoutes);
 app.use(errorHandler); // keep last

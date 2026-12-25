@@ -27,6 +27,6 @@ export async function findThread(userId, threadId) {
 export async function removeThread(userId, threadId) {
   await findThread(userId, threadId);
   await ai.delete(`/memory/${encodeURIComponent(threadId)}`);
-  await Message.deleteMany({ userId, threadId });
-  await Thread.deleteOne({ userId, threadId });
+  await Message.deleteMany({ userId, threadId });   // is thread ki saari message delete kar dega
+  await Thread.deleteOne({ userId, threadId });  // Aur phir yeh thread ko hi delete kar dega
 }

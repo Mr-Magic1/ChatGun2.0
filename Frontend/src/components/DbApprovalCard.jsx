@@ -1,0 +1,198 @@
+import { useState } from "react";
+import { getErrorMessage } from "../utils/axios.jsx";
+
+const RISK_STYLES = {
+  LOW: "border-sky-200 bg-sky-50 text-sky-700",
+  MEDIUM: "border-amber-200 bg-amber-50 text-amber-800",
+  HIGH: "border-orange-200 bg-orange-50 text-orange-800",
+  CRITICAL: "border-rose-200 bg-rose-50 text-rose-700",
+};
+
+const STATUS_STYLES = {
+  executed: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  approved: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  executing: "border-sky-200 bg-sky-50 text-sky-700",
+  rejected: "border-slate-200 bg-slate-100 text-slate-700",
+  rejected_by_human: "border-slate-200 bg-slate-100 text-slate-700",
+  expired: "border-amber-200 bg-amber-50 text-amber-800",
+  failed: "border-rose-200 bg-rose-50 text-rose-700",
+};
+
+const STATUS_LABELS = {
+  executed: "Executed",
+  approved: "Approved",
+  executing: "Executing...",
+  rejected: "Rejected",
+  rejected_by_human: "Rejected",
+  expired: "Expired",
+  failed: "Failed",
+};
+
+export default function DbApprovalCard({ approval, onApprove, onReject }) {
+  const [note, setNote] = useState("");
+  const [confirmId, setConfirmId] = useState("");
+  const [busyAction, setBusyAction] = useState(null);
+  const [error, setError] = useState("");
+
+  if (!approval?.approval_id) return null;
+
+  const status = approval.status || "pending";
+  const isPending = status === "pending" || status === "approval_required";
+  const isCritical = approval.risk === "CRITICAL";
+  const riskClass = RISK_STYLES[approval.risk] || RISK_STYLES.MEDIUM;
+  const criticalMismatch = isCritical && confirmId.trim() !== approval.approval_id;
+
+  const handleApprove = async () => {
+    if (busyAction || criticalMismatch || !onApprove) return;
+    setError("");
+    setBusyAction("approve");
+    try {
+      await onApprove(approval.approval_id, {
+        confirmId: confirmId.trim(),
+        note: note.trim(),
+      });
+    } catch (err) {
+      setError(getErrorMessage(err, "Could not approve and execute this MongoDB write."));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleReject = async () => {
+    if (busyAction || !onReject) return;
+    setError("");
+    setBusyAction("reject");
+    try {
+      await onReject(approval.approval_id, note.trim());
+    } catch (err) {
+      setError(getErrorMessage(err, "Could not reject this pending write."));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  return (
+    <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold uppercase ${riskClass}`}>
+            {approval.risk || "MEDIUM"}
+          </span>
+          <span className="font-semibold text-slate-900">{approval.operation}</span>
+          <span className="text-slate-400">on</span>
+          <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-700 border border-slate-200">
+            {approval.database}.{approval.collection}
+          </code>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-500 border border-slate-200">
+            {approval.approval_id}
+          </code>
+          {!isPending && (
+            <span
+              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${
+                STATUS_STYLES[status] || STATUS_STYLES.rejected
+              }`}
+            >
+              {STATUS_LABELS[status] || status}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {approval.preview?.warning && (
+        <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700">
+          {approval.preview.warning}
+        </div>
+      )}
+
+      <div className="mt-2">
+        <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+          Dry-Run Preview
+        </p>
+        <pre className="max-h-48 overflow-auto rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] leading-relaxed text-slate-700">
+          {JSON.stringify(approval.preview ?? {}, null, 2)}
+        </pre>
+      </div>
+
+      {isPending ? (
+        <div className="mt-2.5 space-y-2 border-t border-slate-200 pt-2.5">
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Optional reviewer note (saved in audit log)..."
+            disabled={Boolean(busyAction)}
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:opacity-60"
+          />
+
+          {isCritical && (
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-rose-700">
+                Critical write: type{" "}
+                <code className="rounded bg-rose-50 px-1 py-0.5 font-mono text-[10px]">
+                  {approval.approval_id}
+                </code>{" "}
+                to enable approval
+              </label>
+              <input
+                type="text"
+                value={confirmId}
+                onChange={(e) => setConfirmId(e.target.value)}
+                placeholder={approval.approval_id}
+                disabled={Boolean(busyAction)}
+                className="w-full rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:text-rose-300 focus:border-rose-400 focus:outline-none disabled:opacity-60"
+              />
+            </div>
+          )}
+
+          {error && (
+            <p className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+              {error}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleApprove}
+              disabled={Boolean(busyAction) || criticalMismatch}
+              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+            >
+              {busyAction === "approve" ? "Executing..." : "Approve & Execute"}
+            </button>
+            <button
+              type="button"
+              onClick={handleReject}
+              disabled={Boolean(busyAction)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+            >
+              {busyAction === "reject" ? "Rejecting..." : "Reject"}
+            </button>
+            {approval.expires_at && (
+              <span className="ml-auto text-[10px] text-slate-400">
+                Expires {new Date(approval.expires_at).toLocaleTimeString()}
+              </span>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="mt-2.5 space-y-1.5 border-t border-slate-200 pt-2">
+          {(approval.decided_by || approval.decision_note) && (
+            <p className="text-[11px] text-slate-500">
+              {approval.decided_by ? `By ${approval.decided_by}` : ""}
+              {approval.decided_by && approval.decision_note ? " • " : ""}
+              {approval.decision_note ? `Note: ${approval.decision_note}` : ""}
+            </p>
+          )}
+          {approval.result && (
+            <pre className="max-h-36 overflow-auto rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-700">
+              {JSON.stringify(approval.result, null, 2)}
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

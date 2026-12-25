@@ -55,6 +55,7 @@ export function formatMessage(doc) {
       file_type: s.fileType,
       page: s.page,
     })),
+    pending_approvals: doc.pendingApprovals || [],
     created_at: doc.createdAt,
   };
 }

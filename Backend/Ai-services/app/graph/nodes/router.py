@@ -32,5 +32,6 @@ async def router(state: ChatState) -> dict:
         "context": "",
         "sources": [],
         "artifact": None,
+        "pending_approvals": [],
         "memory_updated": False,
     }

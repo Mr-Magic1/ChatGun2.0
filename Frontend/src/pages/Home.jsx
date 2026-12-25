@@ -8,13 +8,16 @@ import LibraryPicker from "../components/LibraryPicker.jsx";
 import ThreadsSidebar from "../components/ThreadsSidebar.jsx";
 import { useChatFiles } from "../hooks/useChatFiles.js";
 import {
+  approveDbWrite,
   checkHealth,
   deleteGeneratedFile,
   deleteThread,
+  fetchDbApprovals,
   fetchGeneratedFiles,
   fetchThreadHistory,
   fetchThreads,
   getErrorMessage,
+  rejectDbWrite,
   renameThread,
   streamChatMessage,
   uploadFileForRag,
@@ -50,6 +53,7 @@ function mapMessage(m) {
     preview_url: m.preview_url,
     download_url: m.download_url,
     rag_sources: m.rag_sources || [],
+    pending_approvals: m.pending_approvals || [],
   };
 }
 
@@ -113,11 +117,35 @@ export default function Home() {
     setLoadingThread(true);
     try {
       const data = await fetchThreadHistory(threadId);
-      setMessages((data.messages || []).map(mapMessage));
+      const mapped = (data.messages || []).map(mapMessage);
+      setMessages(mapped);
       setActiveThreadTitle(data.thread?.title || "Chat");
       setMemoryCount(data.memory_message_count ?? (data.messages?.length || 0));
       setMemoryStats(data.memory || null);
       rememberFiles(threadId, data.files || []);
+
+      if (mapped.some((m) => m.pending_approvals?.length > 0)) {
+        fetchDbApprovals("all", 100)
+          .then((res) => {
+            const byId = new Map((res.approvals || []).map((a) => [a.approval_id, a]));
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.pending_approvals?.length
+                  ? {
+                      ...m,
+                      pending_approvals: m.pending_approvals.map((a) => {
+                        const live = byId.get(a.approval_id);
+                        return live ? { ...a, ...live } : a;
+                      }),
+                    }
+                  : m
+              )
+            );
+          })
+          .catch(() => {
+            // Keep stored approval snapshot if live status check fails.
+          });
+      }
     } catch {
       setMessages([]);
       setActiveThreadTitle("New Chat");
@@ -205,6 +233,7 @@ export default function Home() {
       image: "Generating image...",
       calculation: "Calculating...",
       rag: "Searching uploaded files...",
+      database: "Querying local MongoDB...",
       chat: "Writing response...",
       unknown: "Thinking...",
     };
@@ -331,6 +360,48 @@ export default function Home() {
     if (previewFile?.file_id === fileId) setPreviewFile(null);
   };
 
+  const patchApprovalInMessages = useCallback((approvalId, patch) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.pending_approvals?.some((a) => a.approval_id === approvalId)
+          ? {
+              ...m,
+              pending_approvals: m.pending_approvals.map((a) =>
+                a.approval_id === approvalId ? { ...a, ...patch } : a
+              ),
+            }
+          : m
+      )
+    );
+  }, []);
+
+  const handleApproveDbWrite = useCallback(
+    async (approvalId, { confirmId, note }) => {
+      const res = await approveDbWrite(approvalId, { confirmId, note });
+      patchApprovalInMessages(approvalId, {
+        status: res.status || "executed",
+        decided_by: "ui:demo-user",
+        decision_note: note || "",
+        result: res.result ?? res,
+      });
+      return res;
+    },
+    [patchApprovalInMessages]
+  );
+
+  const handleRejectDbWrite = useCallback(
+    async (approvalId, note) => {
+      const res = await rejectDbWrite(approvalId, note);
+      patchApprovalInMessages(approvalId, {
+        status: res.approval?.status || res.status || "rejected",
+        decided_by: res.approval?.decided_by || "mcp_client",
+        decision_note: res.approval?.decision_note || note || "",
+      });
+      return res;
+    },
+    [patchApprovalInMessages]
+  );
+
   const statusColor =
     backendOnline === true
       ? "bg-emerald-500"
@@ -444,6 +515,8 @@ export default function Home() {
             onDetachFile={chatFiles.detach}
             onOpenLibrary={() => setLibraryOpen(true)}
             onPreviewFile={setPreviewFile}
+            onApproveDbWrite={handleApproveDbWrite}
+            onRejectDbWrite={handleRejectDbWrite}
           />
         </section>
 

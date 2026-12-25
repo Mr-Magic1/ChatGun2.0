@@ -68,6 +68,10 @@ const messageSchema = new mongoose.Schema(
       ],
       default: [],
     },
+    pendingApprovals: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
   },
   {
     timestamps: true,

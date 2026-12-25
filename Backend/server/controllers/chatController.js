@@ -15,8 +15,7 @@ export async function streamChat(req, res) {
   const thread = await ensureThread(userId, req.body?.thread_id);
   const files = await listAttached(userId, thread.threadId);
 
-  const upstream = await ai.post(
-    "/chat/stream",
+  const upstream = await ai.post("/chat/stream",
     {
       message,
       thread_id: thread.threadId,
