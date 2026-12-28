@@ -240,15 +240,34 @@ function parseSseFrame(frame) {
   }
 }
 
+const PLAN_SSE_EVENTS = new Set([
+  "plan_created",
+  "step_started",
+  "step_completed",
+  "step_failed",
+  "step_waiting_hitl",
+]);
+
 export async function streamChatMessage(
   message,
   threadId,
-  { onStatus, onToken, signal, dbProfileId = "local", dryRun = false, incognito = false } = {}
+  {
+    onStatus,
+    onToken,
+    onPlanEvent,
+    signal,
+    dbProfileId = "local",
+    dryRun = false,
+    incognito = false,
+    resumePlan = false,
+    approvalOutcome = "",
+  } = {}
 ) {
   const startedAt = performance.now();
   const headers = { "Content-Type": "application/json" };
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-  const response = await fetch(`${SERVER_URL}/api/chat/stream`, {
+  const endpoint = resumePlan ? "/api/chat/plan/resume" : "/api/chat/stream";
+  const response = await fetch(`${SERVER_URL}${endpoint}`, {
     method: "POST",
     headers,
     credentials: "include",
@@ -258,6 +277,8 @@ export async function streamChatMessage(
       db_profile_id: dbProfileId || "local",
       dry_run: Boolean(dryRun),
       incognito: Boolean(incognito),
+      resume_plan: Boolean(resumePlan),
+      approval_outcome: approvalOutcome,
     }),
     signal,
   });
@@ -296,6 +317,7 @@ export async function streamChatMessage(
     if (!parsed) return;
     if (parsed.event === "status") onStatus?.(parsed.data);
     else if (parsed.event === "token" && parsed.data?.text) onToken?.(parsed.data.text);
+    else if (PLAN_SSE_EVENTS.has(parsed.event)) onPlanEvent?.(parsed.event, parsed.data);
     else if (parsed.event === "error") throw new Error(parsed.data?.message || "Stream error");
     else if (parsed.event === "done") donePayload = parsed.data;
   };
@@ -369,6 +391,13 @@ export async function renameThread(threadId, title) {
 
 export async function deleteThread(threadId) {
   const { data } = await api.delete(`/api/threads/${encodeURIComponent(threadId)}`);
+  return data;
+}
+
+export async function forkThread(threadId, messageId) {
+  const { data } = await api.post(`/api/threads/${encodeURIComponent(threadId)}/fork`, {
+    message_id: messageId,
+  });
   return data;
 }
 
@@ -668,6 +697,36 @@ export async function fetchMemorySettings() {
 export async function updateMemorySettings(payload) {
   const { data } = await api.patch("/api/memories/settings", payload);
   return data.settings || { auto_extract: true };
+}
+
+export async function fetchDashboardWidgets() {
+  const { data } = await api.get("/api/dashboards");
+  return data.widgets || [];
+}
+
+export async function pinDashboardWidget(payload) {
+  const { data } = await api.post("/api/dashboards", payload);
+  return data.widget;
+}
+
+export async function refreshDashboardWidget(widgetId) {
+  const { data } = await api.post(`/api/dashboards/${encodeURIComponent(widgetId)}/refresh`);
+  return data.widget;
+}
+
+export async function deleteDashboardWidget(widgetId) {
+  const { data } = await api.delete(`/api/dashboards/${encodeURIComponent(widgetId)}`);
+  return data;
+}
+
+export async function fetchTraces(limit = 30) {
+  const { data } = await api.get("/api/traces", { params: { limit } });
+  return data.traces || [];
+}
+
+export async function fetchTraceRollup() {
+  const { data } = await api.get("/api/traces/rollup");
+  return data.months || [];
 }
 
 export default api;

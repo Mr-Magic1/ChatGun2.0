@@ -32,6 +32,12 @@ export async function listChunks(req, res) {
   res.json({ success: true, ...result });
 }
 
+export async function getLineage(req, res) {
+  const doc = await files.findFile(req.userId, req.params.id);
+  const formatted = formatFileRecord(doc);
+  res.json({ success: true, file_id: formatted.file_id, lineage: formatted.lineage });
+}
+
 export async function reindex(req, res) {
   const { file, indexed } = await files.reindexFile(req.userId, req.params.id);
   res.json({ success: true, file: formatFileRecord(file), indexed });

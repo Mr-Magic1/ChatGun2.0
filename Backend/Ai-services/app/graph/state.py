@@ -3,7 +3,7 @@ from typing import Annotated, Literal, TypedDict
 from langgraph.channels import UntrackedValue
 from langgraph.graph import MessagesState
 
-Route = Literal["chat", "document", "image", "calculate", "database", "memory"]
+Route = Literal["chat", "document", "image", "calculate", "database", "memory", "plan"]
 FileMode = Literal["none", "search", "whole"]
 
 
@@ -49,6 +49,16 @@ class ChatState(MessagesState):
     sources: list[Source]
     artifact: Artifact | None
     pending_approvals: list[dict]
+    data_blocks: list[dict]
     memories_used: list[dict]
     memory_action: dict | None
     memory_updated: bool
+
+    # multi-step planner state (checkpointed for HITL mid-plan pause/resume)
+    plan: list[dict]
+    current_step_index: int
+    scratchpad: list[dict]
+    plan_paused: bool
+    plan_resume: bool
+    plan_budget_used: int
+    approval_outcome: str

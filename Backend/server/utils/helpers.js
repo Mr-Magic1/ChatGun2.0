@@ -19,6 +19,18 @@ export function formatFileRecord(doc) {
     rag_tables: doc.ragTables || [],
     index_status: doc.indexStatus || (doc.ragChunks > 0 ? "indexed" : "none"),
     index_error: doc.indexError || "",
+    lineage: doc.lineage
+      ? {
+          thread_id: doc.lineage.threadId || doc.threadId || "",
+          message_id: doc.lineage.messageId || "",
+          prompt_summary: doc.lineage.promptSummary || "",
+          db_profile_id: doc.lineage.dbProfileId || "",
+          queries_used: doc.lineage.queriesUsed || [],
+          rag_sources_used: doc.lineage.ragSourcesUsed || [],
+          memories_used: doc.lineage.memoriesUsed || [],
+          generated_at: doc.lineage.generatedAt || doc.createdAt || null,
+        }
+      : null,
     download_url: `/api/files/${doc.fileId}/download`,
     preview_url: `/api/files/${doc.fileId}/preview`,
     created_at: doc.createdAt,
@@ -31,6 +43,10 @@ export function formatThread(doc) {
     title: doc.title,
     db_profile_id: doc.dbProfileId || "local",
     incognito: Boolean(doc.incognito),
+    parent_thread_id: doc.parentThreadId || null,
+    fork_from_message_id: doc.forkFromMessageId || null,
+    branch_group_id: doc.branchGroupId || null,
+    branch_label: doc.branchLabel || "",
     last_message: doc.lastMessage || "",
     last_intent: doc.lastIntent || null,
     message_count: doc.messageCount || 0,
@@ -44,6 +60,8 @@ export function formatMessage(doc) {
   return {
     message_id: doc.messageId,
     thread_id: doc.threadId,
+    parent_message_id: doc.parentMessageId || null,
+    branch_id: doc.branchId || "main",
     role: doc.role,
     content: doc.content,
     intent: doc.intent,
@@ -71,6 +89,9 @@ export function formatMessage(doc) {
       matched_by: s.matchedBy || [],
     })),
     pending_approvals: doc.pendingApprovals || [],
+    plan_steps: doc.planSteps || [],
+    plan_paused: Boolean(doc.planPaused),
+    data_blocks: doc.dataBlocks || [],
     memories_used: (doc.memoriesUsed || []).map((m) => ({
       memory_id: m.memoryId,
       type: m.type,

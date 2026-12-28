@@ -9,6 +9,7 @@ import {
   RAG_ACCEPT_ATTR,
 } from "../utils/fileHelpers.js";
 import AttachedFiles from "./AttachedFiles.jsx";
+import DataBlockCard from "./DataBlockCard.jsx";
 import DbApprovalCard from "./DbApprovalCard.jsx";
 import {
   ArrowDownIcon,
@@ -25,6 +26,7 @@ import {
   UploadIcon,
 } from "./Icons.jsx";
 import MarkdownRenderer from "./MarkdownRenderer.jsx";
+import PlanProgressCard from "./PlanProgressCard.jsx";
 
 const STARTER_PROMPTS = [
   {
@@ -67,6 +69,7 @@ const INTENT_LABELS = {
   calculation: "Math",
   database: "MongoDB",
   memory: "Memory",
+  plan: "Plan",
 };
 
 function MemoriesUsedPill({ memories, onOpenMemory }) {
@@ -408,6 +411,13 @@ export default function ChatArea({
   onOpenMemory,
   onDeleteMemory,
   onCitationClick,
+  onResumePlan,
+  onPinWidget,
+  onConvertBlockToDoc,
+  highlightedMessageId = null,
+  branches = [],
+  activeThreadId = "",
+  onSwitchBranch,
 }) {
   const [input, setInput] = useState("");
   const [editingMsgId, setEditingMsgId] = useState(null);
@@ -445,10 +455,16 @@ export default function ChatArea({
   }, [messages.length]);
 
   useEffect(() => {
-    if (isNearBottomRef.current) {
+    if (isNearBottomRef.current && !highlightedMessageId) {
       scrollToBottom("auto");
     }
-  }, [messages, sending, scrollToBottom]);
+  }, [messages, sending, scrollToBottom, highlightedMessageId]);
+
+  useEffect(() => {
+    if (!highlightedMessageId) return;
+    const el = scrollContainerRef.current?.querySelector(`[data-message-id="${highlightedMessageId}"]`);
+    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [highlightedMessageId, messages.length]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -566,9 +582,32 @@ export default function ChatArea({
 
       {/* Thread Subheader */}
       <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white/90 px-4 py-2 dark:border-slate-800 dark:bg-slate-900/80 sm:px-6">
-        <p className="truncate text-xs font-medium text-slate-600 dark:text-slate-300">
-          {threadTitle || "New Chat"}
-        </p>
+        <div className="flex min-w-0 items-center gap-2">
+          <p className="truncate text-xs font-medium text-slate-600 dark:text-slate-300">
+            {threadTitle || "New Chat"}
+          </p>
+          {branches.length > 1 && onSwitchBranch && (
+            <div className="inline-flex shrink-0 items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-300">
+              <BranchIcon className="h-2.5 w-2.5" />
+              <select
+                value={activeThreadId}
+                onChange={(e) => onSwitchBranch(e.target.value)}
+                aria-label="Switch conversation branch"
+                className="bg-transparent text-[10px] font-semibold focus:outline-none cursor-pointer"
+              >
+                {branches.map((b, idx) => (
+                  <option
+                    key={b.thread_id}
+                    value={b.thread_id}
+                    className="text-slate-900"
+                  >
+                    {b.branch_label || `Branch ${idx + 1}`} ({idx + 1}/{branches.length})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {onToggleIncognito && (
             <button
@@ -721,7 +760,15 @@ export default function ChatArea({
                 }
 
                 return (
-                  <article key={msg.id} className="group flex items-start gap-3">
+                  <article
+                    key={msg.id}
+                    data-message-id={msg.id}
+                    className={`group flex items-start gap-3 rounded-xl transition ${
+                      highlightedMessageId === msg.id
+                        ? "bg-amber-50/70 p-2 ring-2 ring-amber-300 dark:bg-amber-500/10 dark:ring-amber-500/40"
+                        : ""
+                    }`}
+                  >
                     <div
                       className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${
                         msg.isError
@@ -748,6 +795,13 @@ export default function ChatArea({
                           </span>
                         )}
                       </div>
+
+                      <PlanProgressCard
+                        steps={msg.plan_steps}
+                        paused={Boolean(msg.plan_paused)}
+                        busy={sending}
+                        onResume={onResumePlan ? () => onResumePlan(msg.id) : undefined}
+                      />
 
                       <div
                         className={`min-w-0 break-words ${
@@ -778,6 +832,19 @@ export default function ChatArea({
                       </div>
 
                       <MessageAttachment message={msg} onPreview={onPreviewFile} />
+
+                      {msg.data_blocks?.length > 0 && (
+                        <div className="space-y-2">
+                          {msg.data_blocks.map((block, bIdx) => (
+                            <DataBlockCard
+                              key={block.id || bIdx}
+                              block={block}
+                              onPin={onPinWidget}
+                              onConvertToDoc={onConvertBlockToDoc}
+                            />
+                          ))}
+                        </div>
+                      )}
 
                       {msg.pending_approvals?.length > 0 && (
                         <div className="space-y-2">

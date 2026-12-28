@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { getPreviewUrl, triggerFileDownload } from "../utils/axios.jsx";
 import {
   formatFileSize,
@@ -9,10 +9,19 @@ import {
   isPreviewableType,
   isVideoType,
 } from "../utils/fileHelpers.js";
-import { CloseIcon, ColumnsIcon, DocIcon, DownloadIcon } from "./Icons.jsx";
+import { BranchIcon, CloseIcon, ColumnsIcon, DocIcon, DownloadIcon } from "./Icons.jsx";
+import LineageModal from "./LineageModal.jsx";
 import PdfCitationViewer from "./PdfCitationViewer.jsx";
 
-export default function FilePreviewModal({ file, onClose, onPinSplitView }) {
+export default function FilePreviewModal({
+  file,
+  onClose,
+  onPinSplitView,
+  onJumpToMessage,
+  onOpenSourceFile,
+  onOpenMemory,
+}) {
+  const [showLineage, setShowLineage] = useState(false);
   useEffect(() => {
     if (!file) return undefined;
     const onKeyDown = (e) => {
@@ -73,6 +82,15 @@ export default function FilePreviewModal({ file, onClose, onPinSplitView }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowLineage(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+              title="View artifact lineage"
+            >
+              <BranchIcon className="h-3.5 w-3.5" />
+              Lineage
+            </button>
             {isPdf && onPinSplitView && (
               <button
                 type="button"
@@ -160,6 +178,27 @@ export default function FilePreviewModal({ file, onClose, onPinSplitView }) {
           )}
         </div>
       </div>
+
+      {showLineage && (
+        <LineageModal
+          file={file}
+          onClose={() => setShowLineage(false)}
+          onJumpToMessage={(tid, mid) => {
+            setShowLineage(false);
+            onClose();
+            onJumpToMessage?.(tid, mid);
+          }}
+          onOpenSourceFile={(src) => {
+            setShowLineage(false);
+            onOpenSourceFile?.(src);
+          }}
+          onOpenMemory={(mid) => {
+            setShowLineage(false);
+            onClose();
+            onOpenMemory?.(mid);
+          }}
+        />
+      )}
     </div>
   );
 }

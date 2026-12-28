@@ -1,3 +1,4 @@
+import { recordTrace } from "../controllers/traceController.js";
 import Message from "../models/messageSchema.js";
 import Thread from "../models/threadSchema.js";
 import { newId, saveFile } from "./fileService.js";
@@ -20,40 +21,14 @@ export async function finishTurn({
   responseOverride = null,
   memorySaved = null,
   forgetCandidates = [],
+  isResume = false,
 }) {
   const { threadId } = thread;
-  const artifact = done.artifact;
-  const file = artifact
-    ? await saveFile(userId, Buffer.from(artifact.content_base64, "base64"), {
-        filename: artifact.filename,
-        displayName: artifact.display_name,
-        fileType: artifact.file_type,
-        mimeType: artifact.mime_type,
-        source: "generated",
-        threadId,
-      })
-    : null;
-
-  const intent = done.sources.length && done.route === "chat" ? "rag" : toIntent(done);
-  const fileFields = file && {
-    fileId: file.fileId,
-    fileType: file.fileType,
-    fileName: file.filename,
-    displayName: file.displayName,
-    previewUrl: `/api/files/${file.fileId}/preview`,
-    downloadUrl: `/api/files/${file.fileId}/download`,
-  };
-  const response = responseOverride || done.response || "Done.";
-  const memoriesUsed = (done.memories_used || []).map((m) => ({
-    memory_id: m.memory_id,
-    type: m.type || "semantic",
-    content: m.content || "",
-    scope: m.scope || "global",
-    sensitivity: m.sensitivity || "standard",
-    pinned: Boolean(m.pinned),
-  }));
   const userMessageId = newId();
-
+  const assistantMessageId = newId();
+  const planSteps = Array.isArray(done.plan) ? done.plan : [];
+  const planPaused = Boolean(done.plan_paused);
+  const dataBlocks = Array.isArray(done.data_blocks) ? done.data_blocks : [];
   const formattedSources = (done.sources || []).map((s) => ({
     file_id: s.file_id,
     filename: s.name,
@@ -70,44 +45,124 @@ export async function finishTurn({
     rerank_score: s.rerank_score ?? null,
     matched_by: s.matched_by || [],
   }));
+  const memoriesUsed = (done.memories_used || []).map((m) => ({
+    memory_id: m.memory_id,
+    type: m.type || "semantic",
+    content: m.content || "",
+    scope: m.scope || "global",
+    sensitivity: m.sensitivity || "standard",
+    pinned: Boolean(m.pinned),
+  }));
 
-  await Message.insertMany([
-    { messageId: userMessageId, userId, threadId, role: "user", content: message },
-    {
-      messageId: newId(),
+  const artifact = done.artifact;
+  const file = artifact
+    ? await saveFile(userId, Buffer.from(artifact.content_base64, "base64"), {
+        filename: artifact.filename,
+        displayName: artifact.display_name,
+        fileType: artifact.file_type,
+        mimeType: artifact.mime_type,
+        source: "generated",
+        threadId,
+        lineage: {
+          threadId,
+          messageId: assistantMessageId,
+          promptSummary: clip(message, 220),
+          dbProfileId: thread.dbProfileId || "local",
+          queriesUsed: dataBlocks.map((b) => ({
+            title: b.title || b.tool_name,
+            tool_name: b.tool_name || "",
+            profile_id: b.profile_id || thread.dbProfileId || "local",
+            row_count: b.total_rows ?? (b.rows?.length || 0),
+            arguments: b.arguments || {},
+          })),
+          ragSourcesUsed: formattedSources.map((s) => ({
+            file_id: s.file_id,
+            filename: s.filename,
+            file_type: s.file_type,
+            page: s.page,
+            line_start: s.line_start,
+            line_end: s.line_end,
+            excerpt: s.excerpt,
+          })),
+          memoriesUsed: memoriesUsed.map((m) => ({
+            memory_id: m.memory_id,
+            type: m.type,
+            scope: m.scope,
+            content: m.content,
+          })),
+          generatedAt: new Date(),
+        },
+      })
+    : null;
+
+  const intent = done.sources.length && done.route === "chat" ? "rag" : toIntent(done);
+  const fileFields = file && {
+    fileId: file.fileId,
+    fileType: file.fileType,
+    fileName: file.filename,
+    displayName: file.displayName,
+    previewUrl: `/api/files/${file.fileId}/preview`,
+    downloadUrl: `/api/files/${file.fileId}/download`,
+  };
+  const response = responseOverride || done.response || "Done.";
+
+  const prevMsg = await Message.findOne({ userId, threadId })
+    .sort({ createdAt: -1 })
+    .select("messageId")
+    .lean();
+  const branchId = thread.branchGroupId ? threadId : "main";
+  const docsToInsert = [];
+  if (!isResume) {
+    docsToInsert.push({
+      messageId: userMessageId,
       userId,
       threadId,
-      role: "assistant",
-      content: response,
-      intent,
-      ...fileFields,
-      ragSources: formattedSources.map((s) => ({
-        fileId: s.file_id,
-        filename: s.filename,
-        fileType: s.file_type,
-        page: s.page,
-        charStart: s.char_start,
-        charEnd: s.char_end,
-        lineStart: s.line_start,
-        lineEnd: s.line_end,
-        excerpt: s.excerpt,
-        vectorScore: s.vector_score,
-        bm25Score: s.bm25_score,
-        rrfScore: s.rrf_score,
-        rerankScore: s.rerank_score,
-        matchedBy: s.matched_by,
-      })),
-      pendingApprovals: done.pending_approvals || [],
-      memoriesUsed: memoriesUsed.map((m) => ({
-        memoryId: m.memory_id,
-        type: m.type,
-        content: m.content,
-        scope: m.scope,
-        sensitivity: m.sensitivity,
-        pinned: m.pinned,
-      })),
-    },
-  ]);
+      parentMessageId: prevMsg?.messageId || null,
+      branchId,
+      role: "user",
+      content: message,
+    });
+  }
+  docsToInsert.push({
+    messageId: assistantMessageId,
+    userId,
+    threadId,
+    parentMessageId: isResume ? prevMsg?.messageId || null : userMessageId,
+    branchId,
+    role: "assistant",
+    content: response,
+    intent,
+    ...fileFields,
+    ragSources: formattedSources.map((s) => ({
+      fileId: s.file_id,
+      filename: s.filename,
+      fileType: s.file_type,
+      page: s.page,
+      charStart: s.char_start,
+      charEnd: s.char_end,
+      lineStart: s.line_start,
+      lineEnd: s.line_end,
+      excerpt: s.excerpt,
+      vectorScore: s.vector_score,
+      bm25Score: s.bm25_score,
+      rrfScore: s.rrf_score,
+      rerankScore: s.rerank_score,
+      matchedBy: s.matched_by,
+    })),
+    pendingApprovals: done.pending_approvals || [],
+    planSteps,
+    planPaused,
+    dataBlocks,
+    memoriesUsed: memoriesUsed.map((m) => ({
+      memoryId: m.memory_id,
+      type: m.type,
+      content: m.content,
+      scope: m.scope,
+      sensitivity: m.sensitivity,
+      pinned: m.pinned,
+    })),
+  });
+  await Message.insertMany(docsToInsert);
 
   if (memoriesUsed.length) {
     try {
@@ -117,7 +172,7 @@ export async function finishTurn({
     }
   }
 
-  const count = thread.messageCount + 2;
+  const count = thread.messageCount + (isResume ? 1 : 2);
   const window = done.memory.messages_in_window;
   const memory = {
     total_messages: count,
@@ -135,12 +190,21 @@ export async function finishTurn({
     }
   );
 
+  if (done.trace?.trace_id) {
+    try {
+      await recordTrace(userId, threadId, intent, done.trace);
+    } catch (err) {
+      console.warn("Usage trace save skipped:", err.message);
+    }
+  }
+
   return {
     success: true,
     response,
     thread_id: threadId,
     thread_title: title,
     user_message_id: userMessageId,
+    assistant_message_id: assistantMessageId,
     intent,
     file_id: file?.fileId || null,
     file_type: file?.fileType || null,
@@ -150,9 +214,13 @@ export async function finishTurn({
     download_url: fileFields?.downloadUrl || null,
     rag_sources: formattedSources,
     pending_approvals: done.pending_approvals || [],
+    plan_steps: planSteps,
+    plan_paused: planPaused,
+    data_blocks: dataBlocks,
     memories_used: memoriesUsed,
     memory_saved: memorySaved,
     forget_candidates: forgetCandidates,
-    debug_flow: { intent, nodes_executed: done.nodes_executed, memory },
+    trace: done.trace || null,
+    debug_flow: { intent, nodes_executed: done.nodes_executed, memory, trace: done.trace || null },
   };
 }

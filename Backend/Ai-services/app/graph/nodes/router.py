@@ -17,6 +17,15 @@ class RoutePlan(BaseModel):
 
 
 async def router(state: ChatState) -> dict:
+    # Fast resume path for a HITL-paused multi-step plan
+    if state.get("plan_resume") and state.get("plan"):
+        return {
+            "route": "plan",
+            "file_mode": "none",
+            "memory_action": None,
+            "memory_updated": False,
+        }
+
     names = ", ".join(f["name"] for f in state.get("files", [])) or "none"
     last = str(state["messages"][-1].text)
 
@@ -42,6 +51,13 @@ async def router(state: ChatState) -> dict:
         "sources": [],
         "artifact": None,
         "pending_approvals": [],
+        "data_blocks": [],
         "memory_action": None,
         "memory_updated": False,
+        "plan": [],
+        "current_step_index": 0,
+        "scratchpad": [],
+        "plan_paused": False,
+        "plan_resume": False,
+        "plan_budget_used": 0,
     }

@@ -1,5 +1,19 @@
 import mongoose from "mongoose";
 
+const lineageSchema = new mongoose.Schema(
+  {
+    threadId: { type: String, default: "" },
+    messageId: { type: String, default: "" },
+    promptSummary: { type: String, default: "" },
+    dbProfileId: { type: String, default: "" },
+    queriesUsed: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    ragSourcesUsed: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    memoriesUsed: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    generatedAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
 const fileSchema = new mongoose.Schema(
   {
     fileId: { type: String, required: true, unique: true },
@@ -16,6 +30,7 @@ const fileSchema = new mongoose.Schema(
     ragTables: { type: [String], default: [] },
     indexStatus: { type: String, enum: ["indexed", "failed", "none"], default: "none" },
     indexError: { type: String, default: "" },
+    lineage: { type: lineageSchema, default: null },
     storagePath: { type: String, required: true },
     cloudUrl: { type: String, default: "" },
   },

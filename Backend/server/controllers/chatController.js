@@ -18,9 +18,12 @@ import { openSse, readSse, sendSse } from "../utils/sse.js";
 
 // POST /api/chat/stream
 export async function streamChat(req, res) {
+  const isResume = Boolean(req.body?.resume_plan);
   const { userId } = req;
-  const message = String(req.body?.message || "").trim();
-  if (!message || message.length > 10000) {
+  const message = isResume
+    ? "Resume plan"
+    : String(req.body?.message || "").trim();
+  if (!isResume && (!message || message.length > 10000)) {
     throw new HttpError(400, "message must be between 1 and 10000 characters");
   }
   const thread = await ensureThread(userId, req.body?.thread_id);
@@ -70,6 +73,8 @@ export async function streamChat(req, res) {
       incognito,
       pinned_memories: pinnedMemories,
       allow_local_only_memories: allowLocalOnlyMemories,
+      resume_plan: isResume,
+      approval_outcome: String(req.body?.approval_outcome || ""),
     },
     { responseType: "stream" }
   );
@@ -123,10 +128,11 @@ export async function streamChat(req, res) {
           responseOverride,
           memorySaved,
           forgetCandidates,
+          isResume,
         });
         sendSse(res, "done", payload);
 
-        if (!incognito && !memAction && data.route !== "memory" && message.length >= 8) {
+        if (!isResume && !incognito && !memAction && data.route !== "memory" && message.length >= 8) {
           const settings = await getMemorySettings(userId).catch(() => ({ auto_extract: true }));
           if (settings.auto_extract) {
             extractionJob = {
@@ -161,4 +167,10 @@ export async function streamChat(req, res) {
       });
     });
   }
+}
+
+// POST /api/chat/plan/resume
+export async function resumePlan(req, res) {
+  req.body = { ...(req.body || {}), resume_plan: true };
+  return streamChat(req, res);
 }

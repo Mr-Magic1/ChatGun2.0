@@ -48,6 +48,14 @@ const messageSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    parentMessageId: {
+      type: String,
+      default: null,
+    },
+    branchId: {
+      type: String,
+      default: "main",
+    },
     role: {
       type: String,
       enum: ["user", "assistant"],
@@ -94,6 +102,18 @@ const messageSchema = new mongoose.Schema(
       default: [],
     },
     pendingApprovals: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
+    planSteps: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
+    planPaused: {
+      type: Boolean,
+      default: false,
+    },
+    dataBlocks: {
       type: [mongoose.Schema.Types.Mixed],
       default: [],
     },

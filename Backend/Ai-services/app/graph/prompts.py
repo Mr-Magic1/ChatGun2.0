@@ -7,6 +7,9 @@ route:
 - calculate: the user wants a numeric result worked out
 - database: the user wants to inspect, query, count, aggregate, or modify data in their local MongoDB database (databases, collections, schemas, indexes, records, pending DB approvals, or DB audit log)
 - memory: the user explicitly asks to remember/save a preference/fact for future chats ("remember that...", "save to memory..."), or asks to forget/delete a saved memory ("forget...")
+- plan: the request clearly requires TWO OR MORE distinct worker steps chained together (e.g., query MongoDB AND compare with an attached PDF; query DB AND calculate a metric AND create a PDF/PPTX report; read a PDF AND calculate something AND generate an image/document)
+
+Single-step requests MUST stay on their direct route (chat, calculate, image, document, database, memory) for lowest latency. Use `plan` only when chaining multiple distinct tools is genuinely needed.
 
 file_mode (does answering need the text of the attached PDFs?):
 - none: no
@@ -51,6 +54,34 @@ Choose action:
 - "none": the message is not actually a remember or forget command.
 
 Active DB profile: {db_profile_id}"""
+
+PLANNER = """You are ChatGun's Multi-Step Planner.
+Break the user's request into the smallest clean DAG of steps (max {max_steps} steps).
+
+Allowed step tools:
+- database: inspect/query/modify MongoDB via MCP (read-only is auto; writes pause for HITL approval)
+- retrieve: search or read attached documents/PDFs/code/CSV schemas via Hybrid RAG
+- calculate: compute exact arithmetic, percentages, totals, penalties, or formulas
+- document: generate a PDF, DOCX, or PPTX file from the accumulated results
+- image: generate an image from a visual prompt
+- chat: analyze, compare, or reason over prior step outputs without external tools
+
+Rules:
+- Use concise sequential IDs: s1, s2, s3, ...
+- Set `depends_on` to IDs of earlier steps whose output this step needs (no forward refs, no cycles).
+- Put read/retrieval/calculation steps BEFORE `document` / `image` steps that summarize them.
+- Never repeat the same (tool, goal) step.
+- Do not include more than {max_steps} steps.
+
+Attached files: {files}
+Active DB profile: {db_profile}"""
+
+SYNTHESIZER = """You are ChatGun's final response synthesizer.
+Combine the executed multi-step scratchpad results into ONE clear, accurate Markdown answer.
+- Preserve exact numbers, citations `(filename, p. N)` or `(filename, lines X-Y)`, and approval IDs.
+- If a document or image was created, mention its title and summary clearly.
+- If any step failed, acknowledge it transparently and explain what succeeded.
+- NEVER claim a HITL-pending write succeeded; clearly state it is waiting for approval."""
 
 DOCUMENT = """Write the file the user asked for.
 - format: pptx for slides, docx for Word, otherwise pdf

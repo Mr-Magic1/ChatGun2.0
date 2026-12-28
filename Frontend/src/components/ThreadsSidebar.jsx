@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { getErrorMessage } from "../utils/axios.jsx";
 import { formatTimestamp } from "../utils/fileHelpers.js";
-import { ChatIcon, EditIcon, PlusIcon, TrashIcon } from "./Icons.jsx";
+import { BranchIcon, ChatIcon, EditIcon, PlusIcon, TrashIcon } from "./Icons.jsx";
 import ConfirmAction from "./ui/ConfirmAction.jsx";
 import EmptyState from "./ui/EmptyState.jsx";
 import SearchInput from "./ui/SearchInput.jsx";
@@ -188,8 +188,19 @@ export default function ThreadsSidebar({
                         className="w-full text-left cursor-pointer disabled:opacity-60"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-                            {thread.title}
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            {(thread.branch_label || thread.parent_thread_id) && (
+                              <span
+                                title={thread.branch_label || "Branched conversation"}
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-violet-100 px-1 py-0.5 text-[9px] font-semibold text-violet-700 dark:bg-violet-500/20 dark:text-violet-300"
+                              >
+                                <BranchIcon className="h-2.5 w-2.5" />
+                                {thread.branch_label ? thread.branch_label.replace("Branch ", "B") : "B"}
+                              </span>
+                            )}
+                            <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                              {thread.title}
+                            </span>
                           </span>
                           <span className="shrink-0 rounded-full bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300">
                             {thread.message_count || 0}

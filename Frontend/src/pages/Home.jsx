@@ -13,6 +13,7 @@ import PdfCitationViewer from "../components/PdfCitationViewer.jsx";
 import ThreadsSidebar from "../components/ThreadsSidebar.jsx";
 import StatusBadge from "../components/ui/StatusBadge.jsx";
 import { ApprovalsView, SettingsView, UpcomingView } from "../components/WorkspaceViews.jsx";
+import DashboardsPage from "./DashboardsPage.jsx";
 import MemoryPage from "./MemoryPage.jsx";
 import { useChatFiles } from "../hooks/useChatFiles.js";
 import { useTheme } from "../hooks/useTheme.js";
@@ -31,9 +32,11 @@ import {
   fetchGeneratedFiles,
   fetchThreadHistory,
   fetchThreads,
+  forkThread,
   getErrorMessage,
   logoutAccount,
   onAuthExpired,
+  pinDashboardWidget,
   reindexFile,
   rejectDbWrite,
   renameThread,
@@ -76,6 +79,9 @@ function mapMessage(m) {
     download_url: m.download_url,
     rag_sources: m.rag_sources || [],
     pending_approvals: m.pending_approvals || [],
+    plan_steps: m.plan_steps || [],
+    plan_paused: Boolean(m.plan_paused),
+    data_blocks: m.data_blocks || [],
     memories_used: m.memories_used || [],
     memory_saved: m.memory_saved || null,
     forget_candidates: m.forget_candidates || [],
@@ -131,11 +137,14 @@ export default function Home() {
   const [dbProfiles, setDbProfiles] = useState([]);
   const [activeDbProfileId, setActiveDbProfileId] = useState("local");
   const [activeThreadIncognito, setActiveThreadIncognito] = useState(false);
+  const [activeBranches, setActiveBranches] = useState([]);
   const [focusMemoryId, setFocusMemoryId] = useState(null);
   const [dryRun, setDryRun] = useState(false);
   const [backendOnline, setBackendOnline] = useState(null);
   const [previewFile, setPreviewFile] = useState(null);
   const [splitCitation, setSplitCitation] = useState(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState(null);
+  const [latestTrace, setLatestTrace] = useState(null);
   const [mobileTab, setMobileTab] = useState("chat");
   const [showThreadsDesktop, setShowThreadsDesktop] = useState(true);
   const [showFilesDesktop, setShowFilesDesktop] = useState(true);
@@ -231,6 +240,7 @@ export default function Home() {
         setActiveThreadTitle(data.thread?.title || "Chat");
         setActiveDbProfileId(data.thread?.db_profile_id || "local");
         setActiveThreadIncognito(Boolean(data.thread?.incognito));
+        setActiveBranches(data.branches || []);
         setMemoryCount(data.memory_message_count ?? (data.messages?.length || 0));
         setMemoryStats(data.memory || null);
         rememberFiles(threadId, data.files || []);
@@ -375,6 +385,7 @@ export default function Home() {
     setMessages([]);
     setActiveDbProfileId("local");
     setActiveThreadIncognito(false);
+    setActiveBranches([]);
     setActiveView("chats");
     setMobileTab("chat");
   }, [sending]);
@@ -463,6 +474,7 @@ export default function Home() {
       rag: "Searching uploaded files...",
       database: "Querying local MongoDB...",
       memory: "Updating Long-Term Memory...",
+      plan: "Planning multi-step execution...",
       chat: "Writing response...",
       unknown: "Thinking...",
     };
@@ -480,6 +492,33 @@ export default function Home() {
                 ? { ...m, intent, streamStatus: statusLabels[intent] || "Thinking..." }
                 : m
             )
+          );
+        },
+        onPlanEvent: (eventName, evtData) => {
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== assistantMsgId) return m;
+              if (eventName === "plan_created") {
+                return { ...m, plan_steps: evtData.steps || [], plan_paused: false, streamStatus: "Running plan..." };
+              }
+              const steps = [...(m.plan_steps || [])];
+              const idx = steps.findIndex((s) => s.id === evtData.step_id);
+              if (idx !== -1) {
+                if (eventName === "step_started") {
+                  steps[idx] = { ...steps[idx], status: "running" };
+                  return { ...m, plan_steps: steps, streamStatus: `Step ${evtData.step_id}: ${evtData.tool}...` };
+                }
+                if (eventName === "step_completed") {
+                  steps[idx] = { ...steps[idx], status: "completed", summary: evtData.summary || "" };
+                } else if (eventName === "step_failed") {
+                  steps[idx] = { ...steps[idx], status: "failed", summary: evtData.error || "Failed" };
+                } else if (eventName === "step_waiting_hitl") {
+                  steps[idx] = { ...steps[idx], status: "waiting_hitl", summary: evtData.message || "" };
+                  return { ...m, plan_steps: steps, plan_paused: true };
+                }
+              }
+              return { ...m, plan_steps: steps };
+            })
           );
         },
         onToken: (tokenText) => {
@@ -513,21 +552,26 @@ export default function Home() {
       if (data) {
         const finalContent = data.response || "Done.";
         setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantMsgId
-              ? {
-                  ...mapMessage({
-                    message_id: assistantMsgId,
-                    role: "assistant",
-                    content: finalContent || m.content || "Done.",
-                    ...data,
-                  }),
-                  isStreaming: false,
-                }
-              : m
-          )
+          prev.map((m) => {
+            if (m.id === userMsgId && data.user_message_id) {
+              return { ...m, id: data.user_message_id };
+            }
+            if (m.id === assistantMsgId) {
+              return {
+                ...mapMessage({
+                  message_id: data.assistant_message_id || assistantMsgId,
+                  role: "assistant",
+                  content: finalContent || m.content || "Done.",
+                  ...data,
+                }),
+                isStreaming: false,
+              };
+            }
+            return m;
+          })
         );
         if (data.thread_title) setActiveThreadTitle(data.thread_title);
+        if (data.trace) setLatestTrace(data.trace);
         const mem = data.debug_flow?.memory;
         if (mem) {
           setMemoryStats(mem);
@@ -607,6 +651,80 @@ export default function Home() {
     }
   };
 
+  const handleResumePlan = useCallback(async (pausedMsgId) => {
+    if (sending) return;
+    const pausedMsg = messages.find((m) => m.id === pausedMsgId || m.plan_paused);
+    const seedSteps = (pausedMsg?.plan_steps || []).map((s) => ({ ...s }));
+    const assistantMsgId = createId();
+    setMessages((prev) => [
+      ...prev.map((m) => (m.plan_paused ? { ...m, plan_paused: false } : m)),
+      {
+        id: assistantMsgId,
+        role: "assistant",
+        content: "",
+        intent: "plan",
+        plan_steps: seedSteps,
+        plan_paused: false,
+        isStreaming: true,
+        streamStatus: "Resuming paused plan...",
+      },
+    ]);
+    setSending(true);
+    try {
+      const data = await streamChatMessage("Resume plan", activeThreadId, {
+        dbProfileId: activeDbProfileId,
+        dryRun,
+        resumePlan: true,
+        approvalOutcome: "Human approval resolved in UI.",
+        onPlanEvent: (eventName, evtData) => {
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== assistantMsgId) return m;
+              const steps = [...(m.plan_steps || [])];
+              const idx = steps.findIndex((s) => s.id === evtData.step_id);
+              if (idx !== -1) {
+                if (eventName === "step_started") steps[idx] = { ...steps[idx], status: "running" };
+                else if (eventName === "step_completed") steps[idx] = { ...steps[idx], status: "completed", summary: evtData.summary || "" };
+                else if (eventName === "step_failed") steps[idx] = { ...steps[idx], status: "failed", summary: evtData.error || "Failed" };
+                else if (eventName === "step_waiting_hitl") steps[idx] = { ...steps[idx], status: "waiting_hitl", summary: evtData.message || "" };
+              }
+              return { ...m, plan_steps: steps, plan_paused: eventName === "step_waiting_hitl" ? true : m.plan_paused };
+            })
+          );
+        },
+        onToken: (tokenText) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId ? { ...m, content: m.content + tokenText } : m
+            )
+          );
+        },
+      });
+      if (data) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? { ...mapMessage({ message_id: assistantMsgId, role: "assistant", ...data }), isStreaming: false }
+              : m
+          )
+        );
+        if (data.file_id) {
+          await loadFiles();
+          toast(`Created ${data.display_name || data.file_name || "file"}.`, { tone: "success" });
+        }
+      }
+    } catch (err) {
+      toast(getErrorMessage(err, "Could not resume plan."), { tone: "error" });
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantMsgId ? { ...m, isStreaming: false, isError: true, content: getErrorMessage(err, "Resume failed.") } : m
+        )
+      );
+    } finally {
+      setSending(false);
+    }
+  }, [activeDbProfileId, activeThreadId, dryRun, loadFiles, messages, sending, toast]);
+
   const handleRegenerate = async (assistantMsgId) => {
     if (sending) return;
     const idx = messages.findIndex((m) => m.id === assistantMsgId);
@@ -626,6 +744,35 @@ export default function Home() {
     if (sending || !newText.trim()) return;
     await handleSend(newText.trim());
   };
+
+  const handleForkMessage = useCallback(
+    async (messageId) => {
+      if (sending || !messageId) return;
+      try {
+        const res = await forkThread(activeThreadId, messageId);
+        const newThread = res.thread;
+        setActiveThreadId(newThread.thread_id);
+        setActiveThreadTitle(newThread.title);
+        setActiveDbProfileId(newThread.db_profile_id || "local");
+        setActiveThreadIncognito(Boolean(newThread.incognito));
+        setMessages((res.messages || []).map(mapMessage));
+        setActiveBranches(res.branches || []);
+        setMemoryCount(res.messages?.length || 0);
+        setThreads((prev) => {
+          const updatedSource = prev.map((t) =>
+            t.thread_id === activeThreadId
+              ? { ...t, branch_label: t.branch_label || "Branch 1", branch_group_id: newThread.branch_group_id }
+              : t
+          );
+          return sortThreadsByRecent([newThread, ...updatedSource]);
+        });
+        toast(`Forked ${newThread.branch_label || "new branch"}.`, { tone: "success" });
+      } catch (err) {
+        toast(getErrorMessage(err, "Could not fork conversation."), { tone: "error" });
+      }
+    },
+    [activeThreadId, sending, toast]
+  );
 
   const runSingleQueueUpload = useCallback(
     async (item) => {
@@ -818,6 +965,33 @@ export default function Home() {
     [patchApprovalInMessages, refreshPendingCount, toast]
   );
 
+  const handlePinWidget = useCallback(
+    async (payload) => {
+      try {
+        await pinDashboardWidget(payload);
+        toast("Pinned widget to Dashboards.", {
+          tone: "success",
+          duration: 5000,
+          action: { label: "View", onClick: () => setActiveView("dashboards") },
+        });
+      } catch (err) {
+        toast(getErrorMessage(err, "Could not pin widget."), { tone: "error" });
+      }
+    },
+    [toast]
+  );
+
+  const handleConvertBlockToDoc = useCallback(
+    async (block, format) => {
+      const sample = JSON.stringify((block.rows || []).slice(0, 20));
+      await handleSend(
+        `Create a ${format.toUpperCase()} report titled "${block.title || "Query Report"}" summarizing these results (include key totals, highlights, and a clean table):\n\n${sample}`
+      );
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sending, activeThreadId, activeDbProfileId, dryRun, activeThreadIncognito]
+  );
+
   const handleOpenMemory = useCallback((memoryId) => {
     setFocusMemoryId(memoryId || null);
     setActiveView("memory");
@@ -851,6 +1025,23 @@ export default function Home() {
     setSplitCitation(fileObj);
     setShowFilesDesktop(false);
   }, []);
+
+  const handleJumpToMessage = useCallback(
+    async (threadId, messageId) => {
+      setActiveView("chats");
+      setMobileTab("chat");
+      if (threadId && threadId !== activeThreadId) {
+        await openThread(threadId);
+      }
+      if (messageId) {
+        setHighlightedMessageId(messageId);
+        window.setTimeout(() => {
+          setHighlightedMessageId((curr) => (curr === messageId ? null : curr));
+        }, 3200);
+      }
+    },
+    [activeThreadId, openThread]
+  );
 
   const handleToggleIncognito = useCallback(async () => {
     const next = !activeThreadIncognito;
@@ -929,6 +1120,13 @@ export default function Home() {
         label: "Go to Chats",
         group: "Navigation",
         action: () => setActiveView("chats"),
+      },
+      {
+        id: "view-dashboards",
+        label: "Go to Pinned Dashboards",
+        group: "Navigation",
+        keywords: "charts tables widgets",
+        action: () => setActiveView("dashboards"),
       },
       {
         id: "view-approvals",
@@ -1204,6 +1402,7 @@ export default function Home() {
                   onStop={handleStop}
                   onRegenerate={handleRegenerate}
                   onEditResend={handleEditResend}
+                  onForkMessage={handleForkMessage}
                   onUploadFile={handleUploadFile}
                   onUploadFiles={handleUploadFiles}
                   uploadQueue={uploadQueue}
@@ -1223,6 +1422,13 @@ export default function Home() {
                   onOpenMemory={handleOpenMemory}
                   onDeleteMemory={handleDeleteMemoryFromChat}
                   onCitationClick={handleCitationClick}
+                  onResumePlan={handleResumePlan}
+                  onPinWidget={handlePinWidget}
+                  onConvertBlockToDoc={handleConvertBlockToDoc}
+                  highlightedMessageId={highlightedMessageId}
+                  branches={activeBranches}
+                  activeThreadId={activeThreadId}
+                  onSwitchBranch={handleSelectThread}
                 />
               </section>
 
@@ -1290,9 +1496,16 @@ export default function Home() {
                   onPreview={setPreviewFile}
                   onDelete={handleDeleteFile}
                   onReindex={handleReindexFile}
+                  onJumpToMessage={handleJumpToMessage}
+                  onOpenSourceFile={handleCitationClick}
+                  onOpenMemory={handleOpenMemory}
                 />
               </section>
             </>
+          ) : activeView === "dashboards" ? (
+            <section className="min-w-0 flex-1">
+              <DashboardsPage onBackToChats={() => setActiveView("chats")} />
+            </section>
           ) : activeView === "approvals" ? (
             <section className="min-w-0 flex-1">
               <ApprovalsView
@@ -1332,12 +1545,13 @@ export default function Home() {
           )}
         </main>
 
-        {import.meta.env.DEV && (
+        {(import.meta.env.DEV || authUser?.role === "admin") && (
           <DevFlowPanel
             activeThreadId={activeThreadId}
             mongoMessageCount={messages.length}
             memoryStats={memoryStats}
             filesCount={files.length}
+            latestTrace={latestTrace}
             open={showDevFlow}
             onToggle={() => setShowDevFlow((prev) => !prev)}
           />
@@ -1348,6 +1562,9 @@ export default function Home() {
         file={previewFile}
         onClose={() => setPreviewFile(null)}
         onPinSplitView={handlePinSplitView}
+        onJumpToMessage={handleJumpToMessage}
+        onOpenSourceFile={handleCitationClick}
+        onOpenMemory={handleOpenMemory}
       />
 
       {libraryOpen && (

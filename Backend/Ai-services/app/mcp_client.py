@@ -366,7 +366,31 @@ async def call_tool(
     server: str = "tools",
     timeout: float = DEFAULT_CALL_TIMEOUT,
 ) -> dict:
-    return await mcp_manager.call_tool(name, arguments, server=server, timeout=timeout)
+    from app.utils.tracing import get_current_trace
+
+    trace = get_current_trace()
+    t0 = trace.now_ms() if trace else 0.0
+    try:
+        res = await mcp_manager.call_tool(name, arguments, server=server, timeout=timeout)
+        if trace:
+            trace.add_span(
+                node=f"mcp:{server}:{name}",
+                offset_ms=t0,
+                duration_ms=trace.now_ms() - t0,
+                tool_io={"args": arguments, "keys": list(res.keys()) if isinstance(res, dict) else None},
+                error=res.get("error") if isinstance(res, dict) and res.get("error") else None,
+            )
+        return res
+    except Exception as exc:
+        if trace:
+            trace.add_span(
+                node=f"mcp:{server}:{name}",
+                offset_ms=t0,
+                duration_ms=trace.now_ms() - t0,
+                tool_io={"args": arguments},
+                error=str(exc),
+            )
+        raise
 
 
 async def list_tools(server: str = "mongodb", force_refresh: bool = False) -> list[dict]:

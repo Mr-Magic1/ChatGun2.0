@@ -3,7 +3,7 @@ import Message from "../models/messageSchema.js";
 import Thread from "../models/threadSchema.js";
 import * as files from "../services/fileService.js";
 import * as dbProfiles from "../services/dbProfileService.js";
-import { ensureThread, findThread, removeThread } from "../services/threadService.js";
+import { ensureThread, findThread, forkThread, listBranches, removeThread } from "../services/threadService.js";
 import { formatFileRecord, formatMessage, formatThread } from "../utils/helpers.js";
 import { HttpError } from "../utils/httpError.js";
 
@@ -31,17 +31,33 @@ export async function getThreadById(req, res) {
   const { userId } = req;
   const { threadId } = req.params;
   const thread = await findThread(userId, threadId);
-  const [messages, attached] = await Promise.all([
+  const [messages, attached, branches] = await Promise.all([
     Message.find({ userId, threadId }).sort({ createdAt: 1 }),
     files.listAttached(userId, threadId),
+    listBranches(userId, thread),
   ]);
   res.json({
     success: true,
     thread: formatThread(thread),
     messages: messages.map(formatMessage),
     files: attached.map(formatFileRecord),
+    branches,
     memory: thread.memory,
     memory_message_count: messages.length,
+  });
+}
+
+export async function fork(req, res) {
+  const { thread, messages, branches } = await forkThread(
+    req.userId,
+    req.params.threadId,
+    req.body?.message_id
+  );
+  res.status(201).json({
+    success: true,
+    thread: formatThread(thread),
+    messages: messages.map(formatMessage),
+    branches,
   });
 }
 

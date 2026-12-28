@@ -11,7 +11,8 @@ import {
   isVideoType,
 } from "../utils/fileHelpers.js";
 import ChunksModal from "./ChunksModal.jsx";
-import { DocIcon, DownloadIcon, PreviewIcon, RefreshIcon, TrashIcon } from "./Icons.jsx";
+import { BranchIcon, DocIcon, DownloadIcon, PreviewIcon, RefreshIcon, TrashIcon } from "./Icons.jsx";
+import LineageModal from "./LineageModal.jsx";
 import ConfirmAction from "./ui/ConfirmAction.jsx";
 import EmptyState from "./ui/EmptyState.jsx";
 import SearchInput from "./ui/SearchInput.jsx";
@@ -35,6 +36,9 @@ export default function FilesPanel({
   onPreview,
   onDelete,
   onReindex,
+  onJumpToMessage,
+  onOpenSourceFile,
+  onOpenMemory,
 }) {
   const [filter, setFilter] = useState("all");
   const [scope, setScope] = useState("all");
@@ -44,6 +48,7 @@ export default function FilesPanel({
   const [downloadingId, setDownloadingId] = useState(null);
   const [reindexingId, setReindexingId] = useState(null);
   const [chunksFile, setChunksFile] = useState(null);
+  const [lineageFile, setLineageFile] = useState(null);
   const [actionError, setActionError] = useState("");
 
   const filteredFiles = useMemo(() => {
@@ -316,6 +321,15 @@ export default function FilesPanel({
                             )}
                             <button
                               type="button"
+                              onClick={() => setLineageFile(file)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                              title="View artifact lineage"
+                            >
+                              <BranchIcon className="h-3 w-3" />
+                              Lineage
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleDownload(file)}
                               disabled={isDownloading}
                               className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
@@ -346,6 +360,15 @@ export default function FilesPanel({
       </div>
 
       {chunksFile && <ChunksModal file={chunksFile} onClose={() => setChunksFile(null)} />}
+      {lineageFile && (
+        <LineageModal
+          file={lineageFile}
+          onClose={() => setLineageFile(null)}
+          onJumpToMessage={onJumpToMessage}
+          onOpenSourceFile={onOpenSourceFile}
+          onOpenMemory={onOpenMemory}
+        />
+      )}
     </aside>
   );
 }

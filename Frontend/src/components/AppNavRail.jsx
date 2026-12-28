@@ -1,5 +1,6 @@
 import {
   BrainIcon,
+  ChartIcon,
   ChatIcon,
   CommandIcon,
   MonitorIcon,
@@ -14,6 +15,7 @@ import {
 
 const NAV_ITEMS = [
   { id: "chats", label: "Chats", Icon: ChatIcon },
+  { id: "dashboards", label: "Dashboards", Icon: ChartIcon },
   { id: "approvals", label: "Approvals", Icon: ShieldIcon },
   { id: "memory", label: "Memory", Icon: BrainIcon },
   { id: "playbooks", label: "Playbooks", Icon: PlaybookIcon, phase: "P5" },

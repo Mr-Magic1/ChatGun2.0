@@ -18,6 +18,7 @@ if BACKEND_DIR not in sys.path:
 
 from app.logging_utils import get_logger  # noqa: E402
 from app.mcp_client import call_tool  # noqa: E402
+from app.utils.data_blocks import READ_ONLY_DB_TOOLS, extract_data_block  # noqa: E402
 from shared import hitl_firewall as hitl  # noqa: E402
 
 router = APIRouter(prefix="/db")
@@ -64,6 +65,45 @@ class ProfileTestRequest(BaseModel):
     allow_system_db_writes: bool = False
     max_query_limit: int = 100
     uri: str | None = None
+
+
+class RerunQueryRequest(BaseModel):
+    tool_name: str
+    arguments: dict = Field(default_factory=dict)
+    profile_id: str = "local"
+    db_profile: ProfileTestRequest | None = None
+
+
+@router.post("/query/rerun")
+async def rerun_read_only_query(body: RerunQueryRequest):
+    """Re-run a pinned widget's saved READ-ONLY MongoDB MCP query."""
+    if body.tool_name not in READ_ONLY_DB_TOOLS:
+        raise HTTPException(
+            400, f"Tool '{body.tool_name}' is not allowed for dashboard refresh (read-only only)."
+        )
+    profile_id = (body.profile_id or "local").strip().lower() or "local"
+    if body.db_profile and profile_id != "local" and body.db_profile.uri:
+        await call_tool(
+            "register_connection_profile",
+            {
+                "profile_id": profile_id,
+                "uri": body.db_profile.uri,
+                "default_db": body.db_profile.default_db,
+                "label": body.db_profile.label or profile_id,
+                "env": body.db_profile.env,
+                "policy": body.db_profile.policy or "hitl_writes",
+                "allow_system_db_writes": body.db_profile.allow_system_db_writes,
+                "max_query_limit": body.db_profile.max_query_limit,
+            },
+            server="mongodb",
+        )
+    safe_args = dict(body.arguments or {})
+    safe_args["profile_id"] = profile_id
+    obs = await call_tool(body.tool_name, safe_args, server="mongodb", timeout=45)
+    block = extract_data_block(body.tool_name, safe_args, obs, profile_id=profile_id, block_id="refresh")
+    if not block:
+        raise HTTPException(422, "Query returned no tabular rows to display.")
+    return {"success": True, "data_block": block}
 
 
 async def _execute_approved(approval_id: str):

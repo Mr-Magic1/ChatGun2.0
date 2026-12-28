@@ -9,6 +9,7 @@ router.get("/:threadId", thread.getThreadById);
 router.patch("/:threadId", thread.renameThread);
 router.patch("/:threadId/db-profile", thread.setDbProfile);
 router.patch("/:threadId/incognito", thread.setIncognito);
+router.post("/:threadId/fork", thread.fork);
 router.delete("/:threadId", thread.deleteThread);
 router.post("/:threadId/files", thread.attachFiles);
 router.delete("/:threadId/files/:fileId", thread.detachFile);

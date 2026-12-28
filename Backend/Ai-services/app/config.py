@@ -28,3 +28,7 @@ TOP_K = 6
 MAX_CONTEXT_CHARS = 60_000
 RAG_RERANK_MODE = os.getenv("RAG_RERANK_MODE", "lexical").strip().lower()
 RAG_RERANK_MODEL = os.getenv("RAG_RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2").strip()
+
+# Multi-Step Planner & Database Tool Calling
+MAX_PLAN_STEPS = int(os.getenv("MAX_PLAN_STEPS", "8"))
+DB_NATIVE_TOOL_CALLING = os.getenv("DB_NATIVE_TOOL_CALLING", "true").strip().lower() not in ("0", "false", "no")
