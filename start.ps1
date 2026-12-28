@@ -1,5 +1,7 @@
 param(
-    [switch]$SeparateWindows
+    [switch]$SeparateWindows,
+    [switch]$NoReload,
+    [switch]$CheckOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -67,7 +69,7 @@ function Test-TcpPort {
     param(
         [string]$HostName,
         [int]$Port,
-        [int]$TimeoutMs = 1500
+        [int]$TimeoutMs = 1200
     )
     $Client = New-Object System.Net.Sockets.TcpClient
     try {
@@ -82,6 +84,41 @@ function Test-TcpPort {
     } finally {
         $Client.Close()
     }
+}
+
+function Get-EnvKeyNames {
+    param([string]$EnvFilePath)
+    $Keys = @{}
+    if (-not (Test-Path -LiteralPath $EnvFilePath)) {
+        return $Keys
+    }
+    foreach ($Line in (Get-Content -LiteralPath $EnvFilePath)) {
+        $Trimmed = $Line.Trim()
+        if (-not $Trimmed -or $Trimmed.StartsWith("#")) { continue }
+        $Eq = $Trimmed.IndexOf("=")
+        if ($Eq -gt 0) {
+            $Key = $Trimmed.Substring(0, $Eq).Trim()
+            $Val = $Trimmed.Substring($Eq + 1).Trim()
+            $Keys[$Key] = ($Val.Length -gt 0)
+        }
+    }
+    return $Keys
+}
+
+function Stop-ProcessGracefully {
+    param(
+        [System.Diagnostics.Process]$Proc,
+        [int]$GraceMs = 2000
+    )
+    if ($null -eq $Proc -or $Proc.HasExited) { return }
+    try {
+        # Request graceful close first so uvicorn lifespan can shut down MCP workers
+        $Proc.CloseMainWindow() | Out-Null
+        if ($Proc.WaitForExit($GraceMs)) { return }
+    } catch {}
+    try {
+        & taskkill.exe /PID $Proc.Id /T /F 2>$null | Out-Null
+    } catch {}
 }
 
 $PythonExe = Find-VirtualPython
@@ -103,41 +140,111 @@ $NodeCmd = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
 if (-not $NodeCmd) {
     $NodeCmd = (Get-Command node -ErrorAction SilentlyContinue).Source
 }
+if (-not $NodeCmd) {
+    Write-Error "Could not locate node in PATH. Please install Node.js."
+    exit 1
+}
 
-$LocalNodemon = Join-Path $ServerDir "node_modules\.bin\nodemon.cmd"
-$GlobalNodemon = Get-Command nodemon -ErrorAction SilentlyContinue
-$UseNodemon = (Test-Path -LiteralPath $LocalNodemon) -or ($null -ne $GlobalNodemon)
-
-if ($UseNodemon) {
-    $ServerExe = $NpmCmd
-    $ServerArgs = @("run", "dev")
-    $ServerCmdText = "npm run dev"
-} elseif ($NodeCmd) {
+if ($NoReload) {
+    $AiArgs = @("-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000")
     $ServerExe = $NodeCmd
     $ServerArgs = @("server.js")
     $ServerCmdText = "node server.js"
 } else {
-    Write-Error "Could not locate node in PATH."
-    exit 1
+    $AiArgs = @("-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000", "--reload")
+    $ServerExe = $NpmCmd
+    $ServerArgs = @("run", "dev")
+    $ServerCmdText = "npm run dev"
 }
 
 $MongoUp = Test-TcpPort -HostName "127.0.0.1" -Port 27017
+
+if ($CheckOnly) {
+    $Issues = 0
+    Write-Host ""
+    Write-Host "=== ChatGun Diagnostic Check (-CheckOnly) ===" -ForegroundColor Cyan
+
+    Write-Host "[OK] Python (virtual): $PythonExe" -ForegroundColor Green
+    $PyCheck = & $PythonExe -c "import fastapi, langgraph, mcp, pymongo, chromadb; print('OK')" 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "[OK] Required Python packages imported cleanly" -ForegroundColor Green
+    } else {
+        Write-Host "[FAIL] Missing Python package(s): $PyCheck" -ForegroundColor Red
+        $Issues++
+    }
+
+    $NodeVer = & $NodeCmd --version
+    Write-Host "[OK] Node.js: $NodeVer" -ForegroundColor Green
+
+    if ($MongoUp) {
+        Write-Host "[OK] MongoDB reachable on 127.0.0.1:27017" -ForegroundColor Green
+    } else {
+        Write-Host "[WARN] MongoDB is NOT reachable on 127.0.0.1:27017" -ForegroundColor Yellow
+    }
+
+    # Check .env key presence only (never prints secret values)
+    $AiEnv = Get-EnvKeyNames (Join-Path $AiDir ".env")
+    foreach ($Key in @("GOOGLE_API_KEY", "INTERNAL_API_KEY")) {
+        if ($AiEnv[$Key]) {
+            Write-Host "[OK] Ai-services/.env has $Key" -ForegroundColor Green
+        } else {
+            Write-Host "[FAIL] Ai-services/.env missing or empty: $Key" -ForegroundColor Red
+            $Issues++
+        }
+    }
+
+    $SrvEnv = Get-EnvKeyNames (Join-Path $ServerDir ".env")
+    foreach ($Key in @("MONGO_URI", "AI_SERVICE_URL", "INTERNAL_API_KEY")) {
+        if ($SrvEnv[$Key]) {
+            Write-Host "[OK] server/.env has $Key" -ForegroundColor Green
+        } else {
+            Write-Host "[FAIL] server/.env missing or empty: $Key" -ForegroundColor Red
+            $Issues++
+        }
+    }
+    foreach ($Key in @("CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET")) {
+        if (-not $SrvEnv[$Key]) {
+            Write-Host "[WARN] server/.env missing $Key (set STORAGE_PROVIDER=local_disk for offline mode)" -ForegroundColor Yellow
+        }
+    }
+
+    # Check port conflicts
+    foreach ($Port in @(8000, 3000, 5173)) {
+        if (Test-TcpPort -HostName "127.0.0.1" -Port $Port -TimeoutMs 400) {
+            Write-Host "[WARN] Port $Port is already in use" -ForegroundColor Yellow
+            $Issues++
+        } else {
+            Write-Host "[OK] Port $Port is available" -ForegroundColor Green
+        }
+    }
+
+    Write-Host ""
+    if ($Issues -gt 0) {
+        Write-Host "Diagnostic check completed with $Issues issue(s)." -ForegroundColor Yellow
+        exit 1
+    }
+    Write-Host "All ChatGun diagnostics passed!" -ForegroundColor Green
+    exit 0
+}
+
 Write-Host ""
 Write-Host "=== ChatGun Full-Stack Launcher ===" -ForegroundColor Cyan
 Write-Host "Python (virtual) : $PythonExe"
+Write-Host "Reload mode      : $(if ($NoReload) { 'OFF (-NoReload)' } else { 'ON' })"
 if ($MongoUp) {
     Write-Host "MongoDB          : Reachable on 127.0.0.1:27017" -ForegroundColor Green
 } else {
     Write-Host "MongoDB          : WARNING - 127.0.0.1:27017 is not reachable." -ForegroundColor Yellow
     Write-Host "                   Start local MongoDB if you use localhost MONGO_URI." -ForegroundColor Yellow
 }
-Write-Host "AI Service       : http://127.0.0.1:8000/docs  (spawns Tools & MongoDB MCP via stdio)"
+Write-Host "AI Service       : http://127.0.0.1:8000/docs  (persistent MCP pool: Tools & MongoDB)"
 Write-Host "Express Gateway  : http://localhost:3000"
 Write-Host "Frontend UI      : http://localhost:5173"
 Write-Host ""
 
 if ($SeparateWindows) {
-    $AiWindowCmd = "Set-Location -LiteralPath '$AiDir'; `$env:PYTHONUNBUFFERED='1'; & '$PythonExe' -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload"
+    $AiReloadFlag = if ($NoReload) { "" } else { " --reload" }
+    $AiWindowCmd = "Set-Location -LiteralPath '$AiDir'; `$env:PYTHONUNBUFFERED='1'; & '$PythonExe' -m uvicorn main:app --host 127.0.0.1 --port 8000$AiReloadFlag"
     $ServerWindowCmd = "Set-Location -LiteralPath '$ServerDir'; $ServerCmdText"
     $FrontendWindowCmd = "Set-Location -LiteralPath '$FrontendDir'; npm run dev"
 
@@ -160,7 +267,7 @@ $Services = @(
         Color = "Magenta"
         WorkDir = $AiDir
         Exe = $PythonExe
-        Args = @("-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8000", "--reload")
+        Args = $AiArgs
         OutLog = Join-Path $LogDir "ai.out.log"
         ErrLog = Join-Path $LogDir "ai.err.log"
     },
@@ -271,11 +378,7 @@ try {
     }
 
     foreach ($Entry in $Processes) {
-        try {
-            if (-not $Entry.Process.HasExited) {
-                & taskkill.exe /PID $Entry.Process.Id /T /F 2>$null | Out-Null
-            }
-        } catch {}
+        Stop-ProcessGracefully -Proc $Entry.Process -GraceMs 2000
     }
 
     Write-Host "All ChatGun services stopped." -ForegroundColor Green

@@ -14,7 +14,7 @@ const fileSchema = new mongoose.Schema(
     sha256: String, // uploads only: detects the same PDF uploaded twice
     ragChunks: { type: Number, default: 0 },
     storagePath: { type: String, required: true },
-    cloudUrl: { type: String, required: true },
+    cloudUrl: { type: String, default: "" },
   },
   { timestamps: true }
 );

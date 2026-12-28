@@ -3,7 +3,8 @@
 # =====================================
 node_modules/
 */node_modules/
-
+ChatGun Implementation.md
+ChatGun_5_Phase_Roadmap.md
 # Firebase credentials
 ServiceAccountKey.json
 *ServiceAccountKey*.json
@@ -114,6 +115,8 @@ temp/
 Backend/Ai-services/data/
 Backend/mcp-server/generated/
 Backend/Ai-services/generated_files/
+Backend/server/uploads/
+Backend/server/data/
 
 # =====================================
 # Deployment

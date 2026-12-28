@@ -43,6 +43,20 @@ export async function approveWrite(req, res) {
   }
 }
 
+export async function retryWrite(req, res) {
+  try {
+    const id = encodeURIComponent(req.params.approvalId);
+    const { data } = await ai.post(`/db/approvals/${id}/retry`, {
+      confirm: Boolean(req.body?.confirm),
+      confirm_id: String(req.body?.confirm_id || ""),
+      user_id: req.userId,
+    });
+    res.json({ success: true, ...data });
+  } catch (err) {
+    rethrowUpstream(err);
+  }
+}
+
 export async function rejectWrite(req, res) {
   try {
     const id = encodeURIComponent(req.params.approvalId);

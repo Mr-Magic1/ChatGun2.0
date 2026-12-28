@@ -2,20 +2,29 @@ import { useState } from "react";
 import { getErrorMessage } from "../utils/axios.jsx";
 
 const RISK_STYLES = {
-  LOW: "border-sky-200 bg-sky-50 text-sky-700",
-  MEDIUM: "border-amber-200 bg-amber-50 text-amber-800",
-  HIGH: "border-orange-200 bg-orange-50 text-orange-800",
-  CRITICAL: "border-rose-200 bg-rose-50 text-rose-700",
+  LOW: "border-[var(--risk-low-bd)] bg-[var(--risk-low-bg)] text-[var(--risk-low-fg)]",
+  MEDIUM:
+    "border-[var(--risk-medium-bd)] bg-[var(--risk-medium-bg)] text-[var(--risk-medium-fg)]",
+  HIGH: "border-[var(--risk-high-bd)] bg-[var(--risk-high-bg)] text-[var(--risk-high-fg)]",
+  CRITICAL:
+    "border-[var(--risk-critical-bd)] bg-[var(--risk-critical-bg)] text-[var(--risk-critical-fg)]",
 };
 
 const STATUS_STYLES = {
-  executed: "border-emerald-200 bg-emerald-50 text-emerald-700",
-  approved: "border-emerald-200 bg-emerald-50 text-emerald-700",
-  executing: "border-sky-200 bg-sky-50 text-sky-700",
-  rejected: "border-slate-200 bg-slate-100 text-slate-700",
-  rejected_by_human: "border-slate-200 bg-slate-100 text-slate-700",
-  expired: "border-amber-200 bg-amber-50 text-amber-800",
-  failed: "border-rose-200 bg-rose-50 text-rose-700",
+  executed:
+    "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300",
+  approved:
+    "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300",
+  executing:
+    "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-300",
+  rejected:
+    "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300",
+  rejected_by_human:
+    "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300",
+  expired:
+    "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300",
+  failed:
+    "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300",
 };
 
 const STATUS_LABELS = {
@@ -72,21 +81,21 @@ export default function DbApprovalCard({ approval, onApprove, onReject }) {
   };
 
   return (
-    <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800">
+    <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold uppercase ${riskClass}`}>
             {approval.risk || "MEDIUM"}
           </span>
-          <span className="font-semibold text-slate-900">{approval.operation}</span>
+          <span className="font-semibold text-slate-900 dark:text-slate-100">{approval.operation}</span>
           <span className="text-slate-400">on</span>
-          <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-700 border border-slate-200">
+          <code className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
             {approval.database}.{approval.collection}
           </code>
         </div>
 
         <div className="flex items-center gap-1.5">
-          <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-500 border border-slate-200">
+          <code className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
             {approval.approval_id}
           </code>
           {!isPending && (
@@ -102,36 +111,36 @@ export default function DbApprovalCard({ approval, onApprove, onReject }) {
       </div>
 
       {approval.preview?.warning && (
-        <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700">
+        <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300">
           {approval.preview.warning}
         </div>
       )}
 
       <div className="mt-2">
-        <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+        <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
           Dry-Run Preview
         </p>
-        <pre className="max-h-48 overflow-auto rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] leading-relaxed text-slate-700">
+        <pre className="max-h-48 overflow-auto rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] leading-relaxed text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
           {JSON.stringify(approval.preview ?? {}, null, 2)}
         </pre>
       </div>
 
       {isPending ? (
-        <div className="mt-2.5 space-y-2 border-t border-slate-200 pt-2.5">
+        <div className="mt-2.5 space-y-2 border-t border-slate-200 pt-2.5 dark:border-slate-700">
           <input
             type="text"
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Optional reviewer note (saved in audit log)..."
             disabled={Boolean(busyAction)}
-            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:opacity-60"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500"
           />
 
           {isCritical && (
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-rose-700">
+              <label className="mb-1 block text-[11px] font-medium text-rose-700 dark:text-rose-300">
                 Critical write: type{" "}
-                <code className="rounded bg-rose-50 px-1 py-0.5 font-mono text-[10px]">
+                <code className="rounded bg-rose-50 px-1 py-0.5 font-mono text-[10px] dark:bg-rose-500/20">
                   {approval.approval_id}
                 </code>{" "}
                 to enable approval
@@ -142,13 +151,13 @@ export default function DbApprovalCard({ approval, onApprove, onReject }) {
                 onChange={(e) => setConfirmId(e.target.value)}
                 placeholder={approval.approval_id}
                 disabled={Boolean(busyAction)}
-                className="w-full rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:text-rose-300 focus:border-rose-400 focus:outline-none disabled:opacity-60"
+                className="w-full rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:text-rose-300 focus:border-rose-400 focus:outline-none disabled:opacity-60 dark:border-rose-500/40 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-rose-500/60"
               />
             </div>
           )}
 
           {error && (
-            <p className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+            <p className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300">
               {error}
             </p>
           )}
@@ -166,28 +175,28 @@ export default function DbApprovalCard({ approval, onApprove, onReject }) {
               type="button"
               onClick={handleReject}
               disabled={Boolean(busyAction)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
             >
               {busyAction === "reject" ? "Rejecting..." : "Reject"}
             </button>
             {approval.expires_at && (
-              <span className="ml-auto text-[10px] text-slate-400">
+              <span className="ml-auto text-[10px] text-slate-400 dark:text-slate-500">
                 Expires {new Date(approval.expires_at).toLocaleTimeString()}
               </span>
             )}
           </div>
         </div>
       ) : (
-        <div className="mt-2.5 space-y-1.5 border-t border-slate-200 pt-2">
+        <div className="mt-2.5 space-y-1.5 border-t border-slate-200 pt-2 dark:border-slate-700">
           {(approval.decided_by || approval.decision_note) && (
-            <p className="text-[11px] text-slate-500">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
               {approval.decided_by ? `By ${approval.decided_by}` : ""}
               {approval.decided_by && approval.decision_note ? " • " : ""}
               {approval.decision_note ? `Note: ${approval.decision_note}` : ""}
             </p>
           )}
           {approval.result && (
-            <pre className="max-h-36 overflow-auto rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-700">
+            <pre className="max-h-36 overflow-auto rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
               {JSON.stringify(approval.result, null, 2)}
             </pre>
           )}

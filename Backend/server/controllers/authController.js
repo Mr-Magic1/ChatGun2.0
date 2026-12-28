@@ -1,45 +1,85 @@
-import { getAuth } from "firebase-admin/auth"
-import app from "../config/firebase.js"
-import User from "../models/userSchema.js"
-import crypto from "crypto"
+import * as auth from "../services/authService.js";
 
-async function login(req, res) {
-    try {
-        const { token } = req.body
+const COOKIE_SECURE = process.env.COOKIE_SECURE === "true";
 
-        const decoded = await getAuth(app).verifyIdToken(token)
-
-        let user = await User.findOne({
-            firebaseUid: decoded.uid
-        })
-
-        if (!user) {
-            user = await User.create({
-                firebaseUid: decoded.uid,
-                name: decoded.name,
-                email: decoded.email,
-                avatar: decoded.picture
-            })
-        }
-
-        const sessionId = crypto.randomUUID()
-
-        res.cookie("session", sessionId, {
-            httpOnly: true,
-            secure: false,
-            sameSite: "strict",
-            maxAge: 7 * 24 * 60 * 60 * 1000
-        })
-
-
-        return res.status(200).json(user)
-    }
-    catch (err) {
-        return res.status(500).json({
-            success: false,
-            message: `login error ${err.message}`
-        })
-    }
+function setAuthCookies(res, { accessToken, refreshToken, accessTtlSeconds, refreshTtlMs }) {
+  res.cookie("access_token", accessToken, {
+    httpOnly: true,
+    secure: COOKIE_SECURE,
+    sameSite: "lax",
+    path: "/api",
+    maxAge: accessTtlSeconds * 1000,
+  });
+  res.cookie("refresh_token", refreshToken, {
+    httpOnly: true,
+    secure: COOKIE_SECURE,
+    sameSite: "lax",
+    path: "/api/auth",
+    maxAge: refreshTtlMs,
+  });
 }
 
-export default login
+function clearAuthCookies(res) {
+  res.clearCookie("access_token", { path: "/api" });
+  res.clearCookie("refresh_token", { path: "/api/auth" });
+}
+
+export function getConfig(_req, res) {
+  res.json({
+    success: true,
+    auth_mode: auth.getAuthMode(),
+  });
+}
+
+export async function register(req, res) {
+  const session = await auth.registerUser({
+    name: req.body?.name,
+    email: req.body?.email,
+    password: req.body?.password,
+  });
+  setAuthCookies(res, session);
+  res.status(201).json({
+    success: true,
+    user: session.user,
+    access_token: session.accessToken,
+  });
+}
+
+export async function login(req, res) {
+  const session = await auth.loginUser({
+    email: req.body?.email,
+    password: req.body?.password,
+  });
+  setAuthCookies(res, session);
+  res.json({
+    success: true,
+    user: session.user,
+    access_token: session.accessToken,
+  });
+}
+
+export async function refresh(req, res) {
+  const session = await auth.refreshSession(req.cookies?.refresh_token);
+  setAuthCookies(res, session);
+  res.json({
+    success: true,
+    user: session.user,
+    access_token: session.accessToken,
+  });
+}
+
+export async function logout(req, res) {
+  await auth.logoutSession(req.cookies?.refresh_token);
+  clearAuthCookies(res);
+  res.json({ success: true });
+}
+
+export async function me(req, res) {
+  const user = await auth.getUserById(req.userId);
+  res.json({
+    success: true,
+    auth_mode: auth.getAuthMode(),
+    auth_via: req.authVia,
+    user,
+  });
+}

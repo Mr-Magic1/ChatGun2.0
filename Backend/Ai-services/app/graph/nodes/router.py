@@ -4,6 +4,9 @@ from app.graph import prompts
 from app.graph.context import build_messages
 from app.graph.state import ChatState, FileMode, Route
 from app.llm import get_llm
+from app.logging_utils import get_logger
+
+logger = get_logger("node.router")
 
 
 class RoutePlan(BaseModel):
@@ -21,8 +24,8 @@ async def router(state: ChatState) -> dict:
         plan = await get_llm().with_structured_output(RoutePlan).ainvoke(
             build_messages(clean, prompts.ROUTER.format(files=names))
         )
-    except Exception as error:
-        print("Router failed, falling back to chat:", error)
+    except Exception:
+        logger.exception("Router failed, falling back to chat")
         plan = RoutePlan(route="chat", query=last)
 
     return {

@@ -7,7 +7,68 @@ export const SERVER_URL = (
 const api = axios.create({
   baseURL: SERVER_URL,
   timeout: 180000,
+  withCredentials: true,
 });
+
+let accessToken = "";
+let refreshPromise = null;
+let authExpiredListener = null;
+
+export function setAccessToken(token) {
+  accessToken = token || "";
+}
+
+export function onAuthExpired(listener) {
+  authExpiredListener = listener;
+}
+
+api.interceptors.request.use((config) => {
+  if (accessToken) {
+    config.headers = config.headers || {};
+    config.headers.Authorization = `Bearer ${accessToken}`;
+  }
+  return config;
+});
+
+async function refreshAccessToken() {
+  if (!refreshPromise) {
+    refreshPromise = axios
+      .post(`${SERVER_URL}/api/auth/refresh`, {}, { withCredentials: true })
+      .then((res) => {
+        const next = res.data?.access_token || "";
+        setAccessToken(next);
+        return next;
+      })
+      .catch(() => {
+        setAccessToken("");
+        return "";
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const original = error.config;
+    const url = original?.url || "";
+    const isAuthRoute = url.includes("/api/auth/login") || url.includes("/api/auth/register") || url.includes("/api/auth/refresh");
+    if (error.response?.status === 401 && original && !original._retried && !isAuthRoute) {
+      original._retried = true;
+      const nextToken = await refreshAccessToken();
+      if (nextToken) {
+        original.headers = original.headers || {};
+        original.headers.Authorization = `Bearer ${nextToken}`;
+        return api(original);
+      }
+      authExpiredListener?.();
+    }
+    return Promise.reject(error);
+  }
+);
 
 const flowListeners = new Set();
 let flowLogs = [];
@@ -35,7 +96,9 @@ function summarizeApiEvent(method, url, data) {
       `Intent: ${f.intent}`,
       `Nodes: ${(f.nodes_executed || []).join(" -> ")}`,
     ];
-    if (f.memory?.summarized_now) parts.push("Summarized >10 msgs");
+    if (f.memory?.summarized_now) {
+      parts.push(`Summarized >${f.memory.summary_threshold ?? 12} msgs`);
+    }
     if (f.file_storage) parts.push(`Uploaded ${data.file_type?.toUpperCase()} to Cloudinary`);
     return parts.join(" • ");
   }
@@ -77,6 +140,13 @@ function summarizeApiEvent(method, url, data) {
   if (url.startsWith("/api/db/audit")) {
     return `Loaded ${data?.count ?? (data?.entries?.length || 0)} MongoDB HITL audit entries`;
   }
+  if (url.startsWith("/api/settings/vault")) {
+    if (method === "GET") return `Listed ${data?.count ?? 0} encrypted vault secrets`;
+    if (method === "POST") return `Saved encrypted secret (${data?.secret?.key_name || "vault"})`;
+    if (method === "DELETE") return "Deleted secret from vault";
+  }
+  if (url === "/api/settings/diagnostics") return "Loaded environment diagnostics";
+  if (url.startsWith("/api/auth/")) return `Auth: ${url.replace("/api/auth/", "")}`;
   if (url === "/api/AI/health") return "Gateway -> AI Service health check OK";
   return data?.message || "Completed";
 }
@@ -160,12 +230,16 @@ function parseSseFrame(frame) {
   }
 }
 
-export async function streamChatMessage(message, threadId, { onStatus, onToken } = {}) {
+export async function streamChatMessage(message, threadId, { onStatus, onToken, signal } = {}) {
   const startedAt = performance.now();
+  const headers = { "Content-Type": "application/json" };
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
   const response = await fetch(`${SERVER_URL}/api/chat/stream`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
+    credentials: "include",
     body: JSON.stringify({ message, thread_id: threadId }),
+    signal,
   });
 
   if (!response.ok || !response.body) {
@@ -206,15 +280,40 @@ export async function streamChatMessage(message, threadId, { onStatus, onToken }
     else if (parsed.event === "done") donePayload = parsed.data;
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const frames = buffer.split(/\r?\n\r?\n/);
-    buffer = frames.pop() ?? "";
-    for (const frame of frames) processFrame(frame);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) processFrame(frame);
+    }
+    if (buffer.trim()) processFrame(buffer);
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore cancel error
+      }
+      if (import.meta.env.DEV) {
+        emitFlowLog({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          timestamp: new Date().toLocaleTimeString(),
+          method: "POST",
+          url: "/api/chat/stream",
+          status: "ABORT",
+          durationMs: Math.round(performance.now() - startedAt),
+          ok: false,
+          summary: "Stream stopped by user",
+          details: null,
+        });
+      }
+      return { aborted: true };
+    }
+    throw err;
   }
-  if (buffer.trim()) processFrame(buffer);
 
   if (import.meta.env.DEV && donePayload) {
     emitFlowLog({
@@ -314,6 +413,61 @@ export async function rejectDbWrite(approvalId, note = "") {
     `/api/db/approvals/${encodeURIComponent(approvalId)}/reject`,
     { note }
   );
+  return data;
+}
+
+export async function fetchAuthConfig() {
+  const { data } = await api.get("/api/auth/config");
+  return data;
+}
+
+export async function fetchCurrentUser() {
+  const { data } = await api.get("/api/auth/me");
+  return data;
+}
+
+export async function registerAccount({ name, email, password }) {
+  const { data } = await api.post("/api/auth/register", { name, email, password });
+  setAccessToken(data.access_token);
+  return data;
+}
+
+export async function loginAccount({ email, password }) {
+  const { data } = await api.post("/api/auth/login", { email, password });
+  setAccessToken(data.access_token);
+  return data;
+}
+
+export async function logoutAccount() {
+  try {
+    await api.post("/api/auth/logout");
+  } finally {
+    setAccessToken("");
+  }
+}
+
+export async function fetchDiagnostics() {
+  const { data } = await api.get("/api/settings/diagnostics");
+  return data;
+}
+
+export async function fetchVaultSecrets() {
+  const { data } = await api.get("/api/settings/vault");
+  return data.secrets || [];
+}
+
+export async function saveVaultSecret({ key_name, label, category, value }) {
+  const { data } = await api.post("/api/settings/vault", {
+    key_name,
+    label,
+    category,
+    value,
+  });
+  return data.secret;
+}
+
+export async function deleteVaultSecret(keyName) {
+  const { data } = await api.delete(`/api/settings/vault/${encodeURIComponent(keyName)}`);
   return data;
 }
 

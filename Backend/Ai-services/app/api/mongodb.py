@@ -11,9 +11,11 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from app.logging_utils import get_logger
 from app.mcp_client import call_tool
 
 router = APIRouter(prefix="/db")
+logger = get_logger("api.mongodb")
 
 HITL_MODULE_PATH = Path(__file__).resolve().parents[3] / "mongodb-mcp-server" / "hitl.py"
 
@@ -36,6 +38,23 @@ class ApproveRequest(BaseModel):
 class RejectRequest(BaseModel):
     user_id: str = "ui-user"
     note: str = ""
+
+
+async def _execute_approved(approval_id: str, hitl):
+    try:
+        return await call_tool(
+            "execute_approved_write", {"approval_id": approval_id}, server="mongodb"
+        )
+    except Exception as exc:
+        logger.exception("Approved write execution failed", extra={"approval_id": approval_id})
+        current = await asyncio.to_thread(hitl.get_approval, approval_id)
+        if current and current.get("status") == "approved":
+            raise HTTPException(
+                502,
+                f"Execution failed before claiming approval '{approval_id}': {exc}. "
+                f"The record remains 'approved' and can be retried via POST /db/approvals/{approval_id}/retry.",
+            )
+        raise HTTPException(500, f"Execution failed for approval '{approval_id}': {exc}")
 
 
 @router.get("/approvals")
@@ -76,12 +95,31 @@ async def approve_and_execute(approval_id: str, body: ApproveRequest):
     except ValueError as exc:
         raise HTTPException(409, str(exc))
 
-    try:
-        return await call_tool(
-            "execute_approved_write", {"approval_id": approval_id}, server="mongodb"
+    return await _execute_approved(approval_id, hitl)
+
+
+@router.post("/approvals/{approval_id}/retry")
+async def retry_approved_write(approval_id: str, body: ApproveRequest):
+    """Safely retry executing a write that was approved but never claimed by MCP."""
+    if not body.confirm:
+        raise HTTPException(400, "Explicit confirm=true is required to retry an approved write.")
+
+    hitl = _load_hitl()
+    record = await asyncio.to_thread(hitl.get_approval, approval_id)
+    if not record:
+        raise HTTPException(404, f"Approval '{approval_id}' not found.")
+    if record["status"] != "approved":
+        raise HTTPException(
+            409,
+            f"Only unclaimed 'approved' records can be retried (current status: {record['status']}).",
         )
-    except RuntimeError as exc:
-        raise HTTPException(500, str(exc))
+    if record["risk"] == "CRITICAL" and body.confirm_id.strip() != approval_id:
+        raise HTTPException(
+            400,
+            f"CRITICAL operation requires confirm_id='{approval_id}' to match the approval ID.",
+        )
+
+    return await _execute_approved(approval_id, hitl)
 
 
 @router.post("/approvals/{approval_id}/reject")
@@ -89,7 +127,11 @@ async def reject_write(approval_id: str, body: RejectRequest):
     try:
         return await call_tool(
             "reject_pending_write",
-            {"approval_id": approval_id, "note": body.note or f"Rejected by ui:{body.user_id}"},
+            {
+                "approval_id": approval_id,
+                "note": body.note,
+                "decided_by": f"ui:{body.user_id}",
+            },
             server="mongodb",
         )
     except RuntimeError as exc:

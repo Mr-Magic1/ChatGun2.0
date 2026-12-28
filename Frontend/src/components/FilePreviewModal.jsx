@@ -33,25 +33,27 @@ export default function FilePreviewModal({ file, onClose }) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label={`Preview ${displayName}`}
     >
       <div
-        className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className={`shrink-0 rounded-md border px-2 py-0.5 text-xs font-semibold ${badge.classes}`}>
               {badge.label}
             </span>
             <div className="min-w-0">
-              <h3 className="truncate text-sm font-semibold text-slate-900">{displayName}</h3>
+              <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {displayName}
+              </h3>
               {(file.file_size != null || file.created_at) && (
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   {[formatFileSize(file.file_size), formatTimestamp(file.created_at)]
                     .filter(Boolean)
                     .join(" • ")}
@@ -61,20 +63,10 @@ export default function FilePreviewModal({ file, onClose }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {file.cloud_url && (
-              <a
-                href={file.cloud_url}
-                target="_blank"
-                rel="noreferrer"
-                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-              >
-                Cloud Link
-              </a>
-            )}
             <button
               type="button"
               onClick={() => triggerFileDownload(file.file_id, file.filename)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 cursor-pointer"
             >
               <DownloadIcon />
               Download
@@ -82,7 +74,7 @@ export default function FilePreviewModal({ file, onClose }) {
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-slate-200 p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              className="rounded-lg border border-slate-200 p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
               aria-label="Close preview"
             >
               <CloseIcon />
@@ -90,22 +82,22 @@ export default function FilePreviewModal({ file, onClose }) {
           </div>
         </div>
 
-        <div className="flex flex-1 items-center justify-center overflow-auto bg-slate-50 p-4">
+        <div className="flex flex-1 items-center justify-center overflow-auto bg-slate-50 p-4 dark:bg-slate-950">
           {!canPreview ? (
-            <div className="max-w-md rounded-xl border border-slate-200 bg-white p-6 text-center shadow-xs">
-              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-500">
+            <div className="max-w-md rounded-xl border border-slate-200 bg-white p-6 text-center shadow-xs dark:border-slate-800 dark:bg-slate-900">
+              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
                 <DocIcon className="h-6 w-6" />
               </div>
-              <p className="text-sm font-medium text-slate-900">
+              <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
                 Inline preview is not supported for {badge.label} files
               </p>
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Download this file to open it in Word, PowerPoint, or LibreOffice.
               </p>
               <button
                 type="button"
                 onClick={() => triggerFileDownload(file.file_id, file.filename)}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-slate-800 cursor-pointer"
+                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 cursor-pointer"
               >
                 Download {badge.label}
               </button>
@@ -114,24 +106,26 @@ export default function FilePreviewModal({ file, onClose }) {
             <img
               src={previewUrl}
               alt={displayName}
-              className="max-h-[75vh] w-auto rounded-lg border border-slate-200 bg-white object-contain shadow-xs"
+              className="max-h-[75vh] w-auto rounded-lg border border-slate-200 bg-white object-contain shadow-xs dark:border-slate-700"
             />
           ) : isVideo ? (
             <video
               src={previewUrl}
               controls
-              className="max-h-[75vh] w-full rounded-lg border border-slate-200 bg-black shadow-xs"
+              className="max-h-[75vh] w-full rounded-lg border border-slate-200 bg-black shadow-xs dark:border-slate-700"
             />
           ) : isAudio ? (
-            <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 text-center shadow-xs">
-              <p className="mb-3 truncate text-sm font-medium text-slate-800">{displayName}</p>
+            <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 text-center shadow-xs dark:border-slate-800 dark:bg-slate-900">
+              <p className="mb-3 truncate text-sm font-medium text-slate-800 dark:text-slate-200">
+                {displayName}
+              </p>
               <audio src={previewUrl} controls className="w-full" />
             </div>
           ) : (
             <iframe
               src={previewUrl}
               title={displayName}
-              className="h-[75vh] w-full rounded-lg border border-slate-200 bg-white"
+              className="h-[75vh] w-full rounded-lg border border-slate-200 bg-white dark:border-slate-700"
             />
           )}
         </div>

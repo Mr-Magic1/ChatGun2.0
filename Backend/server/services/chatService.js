@@ -62,7 +62,7 @@ export async function finishTurn({ userId, thread, message, done }) {
     total_messages: count,
     active_window_count: window,
     summarized_count: Math.max(0, count - window),
-    summary_threshold: 12,
+    summary_threshold: done.memory.summary_threshold ?? 12,
     summary: done.memory.summary,
     summarized_now: done.memory.summarized_now,
   };

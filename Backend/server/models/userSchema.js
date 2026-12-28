@@ -1,17 +1,32 @@
-import mongoose from "mongoose"
+import mongoose from "mongoose";
 
-const userSchema = new mongoose.Schema({
-    firebaseUid:{
-        type : String,
-        unique : true
-    },
-    name : String ,
-    email : String,
-    avatar : String
-} , {
-    timestamps : true
-})
+const refreshSessionSchema = new mongoose.Schema(
+  {
+    tokenHash: { type: String, required: true },
+    expiresAt: { type: Date, required: true },
+    createdAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
 
-const User = mongoose.model("User" , userSchema)
+const userSchema = new mongoose.Schema(
+  {
+    userId: { type: String, required: true, unique: true, index: true },
+    name: { type: String, trim: true, default: "" },
+    email: { type: String, trim: true, lowercase: true, unique: true, sparse: true },
+    passwordHash: { type: String, default: "" },
+    avatar: { type: String, default: "" },
+    role: { type: String, enum: ["user", "admin"], default: "user" },
+    refreshSessions: { type: [refreshSessionSchema], default: [] },
+    // Legacy optional field kept for backward compatibility with older dev records
+    firebaseUid: { type: String },
+  },
+  { timestamps: true }
+);
 
-export default User
+userSchema.index(
+  { firebaseUid: 1 },
+  { unique: true, partialFilterExpression: { firebaseUid: { $type: "string" } } }
+);
+
+export default mongoose.model("User", userSchema);

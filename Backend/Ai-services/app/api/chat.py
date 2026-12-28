@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 from pathlib import Path
@@ -7,7 +8,11 @@ from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessageChunk
 from pydantic import BaseModel, Field
 
+from app.config import MAX_MESSAGES
+from app.logging_utils import get_logger, reset_log_context, set_log_context
+
 router = APIRouter()
+logger = get_logger("api.chat")
 
 
 class FileRef(BaseModel):
@@ -50,6 +55,7 @@ async def run_turn(graph, body: ChatRequest):
         "files": [f.model_dump() for f in body.files],
     }
     text, nodes = "", []
+    log_tokens = set_log_context(thread_id=body.thread_id)
     try:
         async for mode, payload in graph.astream(inputs, config, stream_mode=["messages", "updates"]):
             if mode == "messages":
@@ -74,22 +80,26 @@ async def run_turn(graph, body: ChatRequest):
                     yield sse("token", {"text": text})
 
         state = (await graph.aget_state(config)).values
+        artifact = await asyncio.to_thread(read_artifact, state.get("artifact"))
         yield sse("done", {
             "response": text,
             "route": state["route"],
             "sources": state.get("sources", []),
-            "artifact": read_artifact(state.get("artifact")),
+            "artifact": artifact,
             "pending_approvals": state.get("pending_approvals", []),
             "memory": {
                 "messages_in_window": len(state["messages"]),
+                "summary_threshold": MAX_MESSAGES,
                 "summary": state.get("summary", ""),
                 "summarized_now": state.get("memory_updated", False),
             },
             "nodes_executed": nodes,
         })
-    except Exception as error:
-        print("Chat failed:", error)
+    except Exception:
+        logger.exception("Chat stream failed")
         yield sse("error", {"message": "Something went wrong while answering."})
+    finally:
+        reset_log_context(log_tokens)
 
 
 @router.post("/chat/stream")

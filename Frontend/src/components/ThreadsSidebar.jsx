@@ -1,7 +1,10 @@
 import { useMemo, useState } from "react";
 import { getErrorMessage } from "../utils/axios.jsx";
 import { formatTimestamp } from "../utils/fileHelpers.js";
-import { EditIcon, PlusIcon, TrashIcon } from "./Icons.jsx";
+import { ChatIcon, EditIcon, PlusIcon, TrashIcon } from "./Icons.jsx";
+import ConfirmAction from "./ui/ConfirmAction.jsx";
+import EmptyState from "./ui/EmptyState.jsx";
+import SearchInput from "./ui/SearchInput.jsx";
 
 export default function ThreadsSidebar({
   threads,
@@ -68,49 +71,52 @@ export default function ThreadsSidebar({
   };
 
   return (
-    <aside className="flex h-full flex-col bg-white">
-      <div className="border-b border-slate-200 p-3">
+    <aside
+      aria-label="Chat history"
+      className="flex h-full flex-col bg-white dark:bg-slate-900"
+    >
+      <div className="border-b border-slate-200 p-3 dark:border-slate-800">
         <button
           type="button"
           onClick={onNewChat}
           disabled={disabled}
-          className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-medium text-white transition hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+          className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-medium text-white transition hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 cursor-pointer"
         >
           <PlusIcon />
           New Chat
         </button>
 
-        <input
-          type="text"
+        <SearchInput
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={setSearch}
           placeholder="Search chat history..."
-          className="mt-2.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none"
+          className="mt-2.5"
         />
       </div>
 
       <div className="flex-1 overflow-y-auto p-2.5">
         {(error || actionError) && (
-          <div className="mb-2.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+          <div className="mb-2.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300">
             {actionError || error}
           </div>
         )}
 
         {loading && threads.length === 0 ? (
-          <div className="flex h-32 items-center justify-center text-xs text-slate-500">
-            Loading threads...
+          <div className="space-y-2 p-1" aria-label="Loading threads">
+            <div className="h-14 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />
+            <div className="h-14 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />
+            <div className="h-14 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />
           </div>
         ) : filteredThreads.length === 0 ? (
-          <div className="flex h-40 flex-col items-center justify-center px-3 text-center">
-            <p className="text-xs font-medium text-slate-700">
-              {threads.length === 0 ? "No saved chats yet" : "No matching chats"}
-            </p>
-            <p className="mt-1 text-[11px] text-slate-500">
-              {threads.length === 0
+          <EmptyState
+            icon={<ChatIcon className="h-4 w-4" />}
+            title={threads.length === 0 ? "No saved chats yet" : "No matching chats"}
+            description={
+              threads.length === 0
                 ? "Start a conversation and it will be saved automatically."
-                : "Try another search keyword."}
-            </p>
-          </div>
+                : "Try another search keyword."
+            }
+          />
         ) : (
           <ul className="space-y-1.5">
             {filteredThreads.map((thread) => {
@@ -124,25 +130,29 @@ export default function ThreadsSidebar({
                   key={thread.thread_id}
                   className={`group rounded-xl border p-2.5 transition ${
                     isActive
-                      ? "border-slate-300 bg-slate-100/90"
-                      : "border-transparent hover:border-slate-200 hover:bg-slate-50"
+                      ? "border-slate-300 bg-slate-100/90 dark:border-slate-700 dark:bg-slate-800"
+                      : "border-transparent hover:border-slate-200 hover:bg-slate-50 dark:hover:border-slate-800 dark:hover:bg-slate-800/60"
                   }`}
                 >
                   {isEditing ? (
-                    <form onSubmit={(e) => handleRenameSubmit(e, thread.thread_id)} className="space-y-2">
+                    <form
+                      onSubmit={(e) => handleRenameSubmit(e, thread.thread_id)}
+                      className="space-y-2"
+                    >
                       <input
                         type="text"
                         value={draftTitle}
                         onChange={(e) => setDraftTitle(e.target.value)}
                         maxLength={120}
                         autoFocus
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-900 focus:border-slate-500 focus:outline-none"
+                        aria-label="Chat title"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-900 focus:border-slate-500 focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
                       />
                       <div className="flex items-center gap-1.5">
                         <button
                           type="submit"
                           disabled={isBusy || !draftTitle.trim()}
-                          className="rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                          className="rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900 cursor-pointer"
                         >
                           Save
                         </button>
@@ -150,35 +160,24 @@ export default function ThreadsSidebar({
                           type="button"
                           onClick={() => setEditingId(null)}
                           disabled={isBusy}
-                          className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                          className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
                         >
                           Cancel
                         </button>
                       </div>
                     </form>
                   ) : isConfirming ? (
-                    <div className="space-y-2">
-                      <p className="truncate text-xs font-medium text-rose-700">
-                        Delete &ldquo;{thread.title}&rdquo;?
+                    <div className="space-y-1.5">
+                      <p className="truncate text-xs font-medium text-slate-800 dark:text-slate-200">
+                        &ldquo;{thread.title}&rdquo;
                       </p>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteConfirm(thread.thread_id)}
-                          disabled={isBusy}
-                          className="rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
-                        >
-                          {isBusy ? "Deleting..." : "Confirm"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          disabled={isBusy}
-                          className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                      </div>
+                      <ConfirmAction
+                        label="Delete?"
+                        busyLabel="Deleting..."
+                        busy={isBusy}
+                        onConfirm={() => handleDeleteConfirm(thread.thread_id)}
+                        onCancel={() => setConfirmDeleteId(null)}
+                      />
                     </div>
                   ) : (
                     <div>
@@ -189,22 +188,22 @@ export default function ThreadsSidebar({
                         className="w-full text-left cursor-pointer disabled:opacity-60"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-semibold text-slate-900">
+                          <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
                             {thread.title}
                           </span>
-                          <span className="shrink-0 rounded-full bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                          <span className="shrink-0 rounded-full bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300">
                             {thread.message_count || 0}
                           </span>
                         </div>
                         {thread.last_message && (
-                          <p className="mt-1 truncate text-[11px] text-slate-500">
+                          <p className="mt-1 truncate text-[11px] text-slate-500 dark:text-slate-400">
                             {thread.last_message}
                           </p>
                         )}
                       </button>
 
                       <div className="mt-1.5 flex items-center justify-between">
-                        <span className="text-[10px] text-slate-400">
+                        <span className="text-[10px] text-slate-400 dark:text-slate-500">
                           {formatTimestamp(thread.updated_at)}
                         </span>
                         <div
@@ -218,7 +217,8 @@ export default function ThreadsSidebar({
                             type="button"
                             onClick={() => startEditing(thread)}
                             title="Rename chat"
-                            className="rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 cursor-pointer"
+                            aria-label={`Rename ${thread.title}`}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100 cursor-pointer"
                           >
                             <EditIcon />
                           </button>
@@ -229,7 +229,8 @@ export default function ThreadsSidebar({
                               setConfirmDeleteId(thread.thread_id);
                             }}
                             title="Delete chat"
-                            className="rounded p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                            aria-label={`Delete ${thread.title}`}
+                            className="rounded p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-500/20 dark:hover:text-rose-400 cursor-pointer"
                           >
                             <TrashIcon />
                           </button>

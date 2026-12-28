@@ -335,9 +335,14 @@ def get_audit_log(limit: int = 25) -> dict[str, Any]:
 
 
 @mcp.tool(annotations=WRITE_SAFE)
-def reject_pending_write(approval_id: str, note: str = "") -> dict[str, Any]:
+def reject_pending_write(
+    approval_id: str,
+    note: str = "",
+    decided_by: str = "mcp_client",
+) -> dict[str, Any]:
     """Cancel/reject a pending MongoDB write request. Never modifies MongoDB."""
-    record = hitl.decide_approval(approval_id, "rejected", decided_by="mcp_client", note=note)
+    actor = (decided_by or "mcp_client").strip()[:100] or "mcp_client"
+    record = hitl.decide_approval(approval_id, "rejected", decided_by=actor, note=note)
     return {"status": "rejected", "approval": record}
 
 

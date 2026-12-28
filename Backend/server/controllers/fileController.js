@@ -1,9 +1,9 @@
 import * as files from "../services/fileService.js";
-import { getCloudFileStream } from "../services/storage.js";
+import { getFileStreamResponse } from "../services/storage.js";
 import { formatFileRecord } from "../utils/helpers.js";
 import { HttpError } from "../utils/httpError.js";
 
-const INLINE = new Set(["pdf", "jpg", "jpeg", "png", "webp"]);
+const INLINE = new Set(["pdf", "jpg", "jpeg", "png", "webp", "mp4", "webm", "mp3", "wav", "ogg", "m4a"]);
 
 export async function listLibrary(req, res) {
   const docs = await files.listFiles(req.userId);
@@ -28,15 +28,25 @@ async function send(req, res, disposition) {
   if (disposition === "inline" && !INLINE.has(file.fileType)) {
     throw new HttpError(415, "Preview is not supported for this file type");
   }
-  const stream = await getCloudFileStream(file);
-  if (!stream) throw new HttpError(404, "File is missing from storage");
+  const rangeHeader = disposition === "inline" ? req.headers.range || null : null;
+  const result = await getFileStreamResponse(file, rangeHeader);
+  if (!result) throw new HttpError(404, "File is missing from storage");
+
   res.set({
     "Content-Type": file.mimeType, // set by our own code, never by the uploader
     "Content-Disposition": `${disposition}; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
     "X-Content-Type-Options": "nosniff",
+    ...result.headers,
   });
-  stream.on("error", () => res.destroy());
-  stream.pipe(res);
+
+  if (result.status === 416 || !result.stream) {
+    res.status(416).end();
+    return;
+  }
+
+  res.status(result.status);
+  result.stream.on("error", () => res.destroy());
+  result.stream.pipe(res);
 }
 
 export const previewFile = (req, res) => send(req, res, "inline");

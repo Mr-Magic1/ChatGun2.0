@@ -4,6 +4,9 @@ from app.config import KEEP_MESSAGES
 from app.graph import prompts
 from app.graph.state import ChatState
 from app.llm import get_llm
+from app.logging_utils import get_logger
+
+logger = get_logger("node.summarize")
 
 
 async def summarize(state: ChatState) -> dict:
@@ -23,8 +26,8 @@ async def summarize(state: ChatState) -> dict:
         reply = await get_llm().ainvoke(
             [SystemMessage(prompts.SUMMARIZE), HumanMessage(request)]
         )
-    except Exception as error:
-        print("Summary failed, keeping messages:", error)
+    except Exception:
+        logger.exception("Summary failed, keeping messages")
         return {}  # nothing is lost; retried next turn
 
     return {

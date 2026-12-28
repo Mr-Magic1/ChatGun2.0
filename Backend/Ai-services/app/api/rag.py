@@ -4,10 +4,18 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from app.rag import indexer, loader, store
 
-router = APIRouter(prefix="/rag/files")
+router = APIRouter(prefix="/rag")
 
 
-@router.post("")
+@router.get("/health")
+async def rag_health():
+    try:
+        return await store.health_async()
+    except Exception as exc:
+        raise HTTPException(503, f"ChromaDB unavailable: {exc}")
+
+
+@router.post("/files")
 async def index_file(
     file: UploadFile = File(...), file_id: str = Form(...), user_id: str = Form(...)
 ):
@@ -18,7 +26,7 @@ async def index_file(
         raise HTTPException(422, str(error))
 
 
-@router.delete("/{file_id}")
+@router.delete("/files/{file_id}")
 async def delete_file(file_id: str, user_id: str):
-    await asyncio.to_thread(store.delete, user_id, file_id)
+    await store.delete_async(user_id, file_id)
     return {"success": True}

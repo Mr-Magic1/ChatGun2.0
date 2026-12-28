@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { getErrorMessage } from "../utils/axios.jsx";
+import SearchInput from "./ui/SearchInput.jsx";
 
 export default function LibraryPicker({ files, attached, onAttach, onClose }) {
   const [selected, setSelected] = useState([]);
@@ -31,46 +32,56 @@ export default function LibraryPicker({ files, attached, onAttach, onClose }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+      onClick={onClose}
+    >
       <div
         role="dialog"
+        aria-modal="true"
         aria-label="PDF library"
-        className="flex max-h-[80vh] w-full max-w-md flex-col gap-3 rounded-2xl bg-white p-4"
+        className="flex max-h-[80vh] w-full max-w-md flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="text-sm font-semibold">Add PDFs to this chat</h2>
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search your PDFs..."
-          className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm"
-        />
-        {error && <p className="text-xs text-rose-700">{error}</p>}
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+          Add PDFs to this chat
+        </h2>
+        <SearchInput value={search} onChange={setSearch} placeholder="Search your PDFs..." />
+        {error && <p className="text-xs text-rose-700 dark:text-rose-400">{error}</p>}
         <ul className="min-h-0 flex-1 overflow-y-auto">
           {pdfs.map((f) => (
             <li key={f.file_id}>
-              <label className="flex cursor-pointer items-center gap-2 py-1.5 text-sm">
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-slate-800 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800">
                 <input
                   type="checkbox"
                   disabled={attachedIds.has(f.file_id)}
                   checked={attachedIds.has(f.file_id) || selected.includes(f.file_id)}
                   onChange={() => toggle(f.file_id)}
+                  className="accent-slate-900 dark:accent-slate-100"
                 />
                 <span className="truncate">{f.display_name}</span>
               </label>
             </li>
           ))}
-          {!pdfs.length && <li className="text-xs text-slate-500">No PDFs found.</li>}
+          {!pdfs.length && (
+            <li className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+              No PDFs found.
+            </li>
+          )}
         </ul>
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="cursor-pointer rounded-lg border border-slate-200 px-3 py-1.5 text-xs">
+          <button
+            type="button"
+            onClick={onClose}
+            className="cursor-pointer rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
             Cancel
           </button>
           <button
             type="button"
             onClick={submit}
             disabled={!selected.length || saving}
-            className="cursor-pointer rounded-lg bg-slate-900 px-3 py-1.5 text-xs text-white disabled:opacity-40"
+            className="cursor-pointer rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
           >
             {saving ? "Adding..." : `Add ${selected.length || ""}`}
           </button>

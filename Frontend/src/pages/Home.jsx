@@ -1,22 +1,33 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import AppNavRail from "../components/AppNavRail.jsx";
+import AuthModal from "../components/AuthModal.jsx";
 import ChatArea from "../components/ChatArea.jsx";
+import CommandPalette from "../components/CommandPalette.jsx";
 import DevFlowPanel from "../components/DevFlowPanel.jsx";
 import FilePreviewModal from "../components/FilePreviewModal.jsx";
 import FilesPanel from "../components/FilesPanel.jsx";
-import { PlusIcon, SidebarIcon } from "../components/Icons.jsx";
+import { CommandIcon, PlusIcon, ShieldIcon, SidebarIcon } from "../components/Icons.jsx";
 import LibraryPicker from "../components/LibraryPicker.jsx";
 import ThreadsSidebar from "../components/ThreadsSidebar.jsx";
+import StatusBadge from "../components/ui/StatusBadge.jsx";
+import { ApprovalsView, SettingsView, UpcomingView } from "../components/WorkspaceViews.jsx";
 import { useChatFiles } from "../hooks/useChatFiles.js";
+import { useTheme } from "../hooks/useTheme.js";
+import { useToast } from "../hooks/useToast.js";
 import {
   approveDbWrite,
   checkHealth,
   deleteGeneratedFile,
   deleteThread,
+  fetchAuthConfig,
+  fetchCurrentUser,
   fetchDbApprovals,
   fetchGeneratedFiles,
   fetchThreadHistory,
   fetchThreads,
   getErrorMessage,
+  logoutAccount,
+  onAuthExpired,
   rejectDbWrite,
   renameThread,
   streamChatMessage,
@@ -24,6 +35,7 @@ import {
 } from "../utils/axios.jsx";
 
 const ACTIVE_THREAD_KEY = "chatgun_active_thread_id";
+const NAV_COLLAPSED_KEY = "chatgun_nav_collapsed";
 
 function createId() {
   return typeof crypto !== "undefined" && crypto.randomUUID
@@ -57,7 +69,30 @@ function mapMessage(m) {
   };
 }
 
+function sortThreadsByRecent(list) {
+  return [...list].sort(
+    (a, b) => new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime()
+  );
+}
+
 export default function Home() {
+  const { theme, setTheme, cycleTheme } = useTheme();
+  const { toast } = useToast();
+
+  const [activeView, setActiveView] = useState("chats");
+  const [navCollapsed, setNavCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(NAV_COLLAPSED_KEY) === "true";
+    } catch {
+      return true;
+    }
+  });
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [authMode, setAuthMode] = useState("dev");
+  const [authUser, setAuthUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+
   const [activeThreadId, setActiveThreadId] = useState(getInitialThreadId);
   const [activeThreadTitle, setActiveThreadTitle] = useState("New Chat");
   const [memoryCount, setMemoryCount] = useState(0);
@@ -78,12 +113,23 @@ export default function Home() {
   const [filesLoading, setFilesLoading] = useState(true);
   const [filesError, setFilesError] = useState("");
 
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
   const [backendOnline, setBackendOnline] = useState(null);
   const [previewFile, setPreviewFile] = useState(null);
   const [mobileTab, setMobileTab] = useState("chat");
   const [showThreadsDesktop, setShowThreadsDesktop] = useState(true);
   const [showFilesDesktop, setShowFilesDesktop] = useState(true);
   const [showDevFlow, setShowDevFlow] = useState(false);
+  const streamAbortRef = useRef(null);
+
+  const refreshPendingCount = useCallback(async () => {
+    try {
+      const res = await fetchDbApprovals("pending", 100);
+      setPendingApprovalsCount((res.approvals || []).length);
+    } catch {
+      // ignore background count error
+    }
+  }, []);
 
   const loadFiles = useCallback(async () => {
     setFilesLoading(true);
@@ -101,7 +147,7 @@ export default function Home() {
     setThreadsLoading(true);
     setThreadsError("");
     try {
-      const list = await fetchThreads();
+      const list = sortThreadsByRecent(await fetchThreads());
       setThreads(list);
       return list;
     } catch (err) {
@@ -112,57 +158,137 @@ export default function Home() {
     }
   }, []);
 
-  const openThread = useCallback(async (threadId) => {
-    setActiveThreadId(threadId);
-    setLoadingThread(true);
-    try {
-      const data = await fetchThreadHistory(threadId);
-      const mapped = (data.messages || []).map(mapMessage);
-      setMessages(mapped);
-      setActiveThreadTitle(data.thread?.title || "Chat");
-      setMemoryCount(data.memory_message_count ?? (data.messages?.length || 0));
-      setMemoryStats(data.memory || null);
-      rememberFiles(threadId, data.files || []);
+  const upsertThreadLocally = useCallback(
+    ({ threadId, title, lastMessage, lastIntent, messageCount }) => {
+      const nowIso = new Date().toISOString();
+      setThreads((prev) => {
+        const existing = prev.find((t) => t.thread_id === threadId);
+        const updated = existing
+          ? {
+              ...existing,
+              title: title || existing.title,
+              last_message: lastMessage ?? existing.last_message,
+              last_intent: lastIntent ?? existing.last_intent,
+              message_count: messageCount ?? (existing.message_count || 0) + 2,
+              updated_at: nowIso,
+            }
+          : {
+              thread_id: threadId,
+              title: title || "New Chat",
+              last_message: lastMessage || "",
+              last_intent: lastIntent || null,
+              message_count: messageCount ?? 2,
+              is_archived: false,
+              created_at: nowIso,
+              updated_at: nowIso,
+            };
+        return sortThreadsByRecent([
+          updated,
+          ...prev.filter((t) => t.thread_id !== threadId),
+        ]);
+      });
+    },
+    []
+  );
 
-      if (mapped.some((m) => m.pending_approvals?.length > 0)) {
-        fetchDbApprovals("all", 100)
-          .then((res) => {
-            const byId = new Map((res.approvals || []).map((a) => [a.approval_id, a]));
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.pending_approvals?.length
-                  ? {
-                      ...m,
-                      pending_approvals: m.pending_approvals.map((a) => {
-                        const live = byId.get(a.approval_id);
-                        return live ? { ...a, ...live } : a;
-                      }),
-                    }
-                  : m
-              )
-            );
-          })
-          .catch(() => {
-            // Keep stored approval snapshot if live status check fails.
-          });
+  const openThread = useCallback(
+    async (threadId) => {
+      setActiveThreadId(threadId);
+      setActiveView("chats");
+      setLoadingThread(true);
+      try {
+        const data = await fetchThreadHistory(threadId);
+        const mapped = (data.messages || []).map(mapMessage);
+        setMessages(mapped);
+        setActiveThreadTitle(data.thread?.title || "Chat");
+        setMemoryCount(data.memory_message_count ?? (data.messages?.length || 0));
+        setMemoryStats(data.memory || null);
+        rememberFiles(threadId, data.files || []);
+
+        if (mapped.some((m) => m.pending_approvals?.length > 0)) {
+          fetchDbApprovals("all", 100)
+            .then((res) => {
+              const allApprovals = res.approvals || [];
+              setPendingApprovalsCount(
+                allApprovals.filter((a) => a.status === "pending").length
+              );
+              const byId = new Map(allApprovals.map((a) => [a.approval_id, a]));
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.pending_approvals?.length
+                    ? {
+                        ...m,
+                        pending_approvals: m.pending_approvals.map((a) => {
+                          const live = byId.get(a.approval_id);
+                          return live ? { ...a, ...live } : a;
+                        }),
+                      }
+                    : m
+                )
+              );
+            })
+            .catch(() => {
+              // Keep stored approval snapshot if live status check fails.
+            });
+        }
+      } catch {
+        setMessages([]);
+        setActiveThreadTitle("New Chat");
+        setMemoryCount(0);
+        setMemoryStats(null);
+      } finally {
+        setLoadingThread(false);
       }
-    } catch {
-      setMessages([]);
-      setActiveThreadTitle("New Chat");
-      setMemoryCount(0);
-      setMemoryStats(null);
-    } finally {
-      setLoadingThread(false);
-    }
-  }, [rememberFiles]);
+    },
+    [rememberFiles]
+  );
 
   useEffect(() => {
+    let cancelled = false;
+    onAuthExpired(() => {
+      if (!cancelled) setAuthUser(null);
+    });
+
+    fetchAuthConfig()
+      .then(async (cfg) => {
+        if (cancelled) return;
+        const mode = cfg.auth_mode || "dev";
+        setAuthMode(mode);
+        try {
+          const meData = await fetchCurrentUser();
+          if (!cancelled) setAuthUser(meData.user || null);
+        } catch {
+          if (!cancelled) setAuthUser(null);
+        } finally {
+          if (!cancelled) setAuthReady(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAuthMode("dev");
+          setAuthReady(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authReady) return undefined;
+    if (authMode === "required" && !authUser) return undefined;
+
     let cancelled = false;
     const savedThreadId = localStorage.getItem(ACTIVE_THREAD_KEY);
 
     checkHealth()
       .then(() => !cancelled && setBackendOnline(true))
       .catch(() => !cancelled && setBackendOnline(false));
+
+    fetchDbApprovals("pending", 100)
+      .then((res) => !cancelled && setPendingApprovalsCount((res.approvals || []).length))
+      .catch(() => {});
 
     fetchGeneratedFiles()
       .then((list) => {
@@ -177,42 +303,93 @@ export default function Home() {
     fetchThreads()
       .then(async (list) => {
         if (cancelled) return;
-        setThreads(list);
+        const sorted = sortThreadsByRecent(list);
+        setThreads(sorted);
         setThreadsError("");
-        if (savedThreadId && list.some((t) => t.thread_id === savedThreadId)) {
+        if (savedThreadId && sorted.some((t) => t.thread_id === savedThreadId)) {
           await openThread(savedThreadId);
         }
       })
-      .catch((err) => !cancelled && setThreadsError(getErrorMessage(err, "Could not load chat history")))
+      .catch(
+        (err) => !cancelled && setThreadsError(getErrorMessage(err, "Could not load chat history"))
+      )
       .finally(() => !cancelled && setThreadsLoading(false));
 
     return () => {
       cancelled = true;
     };
-  }, [openThread]);
+  }, [authReady, authMode, authUser, openThread]);
 
   useEffect(() => {
     localStorage.setItem(ACTIVE_THREAD_KEY, activeThreadId);
   }, [activeThreadId]);
 
-  const handleNewChat = () => {
+  useEffect(() => {
+    try {
+      localStorage.setItem(NAV_COLLAPSED_KEY, String(navCollapsed));
+    } catch {
+      // ignore storage errors
+    }
+  }, [navCollapsed]);
+
+  const handleNewChat = useCallback(() => {
     if (sending) return;
     setActiveThreadId(createId());
     setActiveThreadTitle("New Chat");
     setMemoryCount(0);
     setMemoryStats(null);
     setMessages([]);
+    setActiveView("chats");
     setMobileTab("chat");
-  };
+  }, [sending]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        handleNewChat();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleNewChat]);
+
+  const handleLogout = useCallback(async () => {
+    await logoutAccount();
+    setAuthUser(null);
+    setMessages([]);
+    setThreads([]);
+    setFiles([]);
+    toast("Signed out.", { tone: "info" });
+  }, [toast]);
+
+  const handleAuthSuccess = useCallback(
+    (user) => {
+      setAuthUser(user);
+      setAuthOpen(false);
+      toast(`Signed in as ${user?.name || user?.email}.`, { tone: "success" });
+    },
+    [toast]
+  );
 
   const handleSelectThread = async (threadId) => {
     if (!sending && threadId !== activeThreadId) {
       await openThread(threadId);
     }
+    setActiveView("chats");
     setMobileTab("chat");
   };
 
+  const handleStop = useCallback(() => {
+    streamAbortRef.current?.abort();
+  }, []);
+
   const handleSend = async (text) => {
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
     const userMsgId = createId();
     const assistantMsgId = createId();
     setMessages((prev) => [
@@ -240,6 +417,7 @@ export default function Home() {
 
     try {
       const data = await streamChatMessage(text, activeThreadId, {
+        signal: controller.signal,
         onStatus: ({ intent }) => {
           setMessages((prev) =>
             prev.map((m) =>
@@ -260,8 +438,25 @@ export default function Home() {
         },
       });
 
+      if (data?.aborted) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  content: m.content || "_Generation stopped._",
+                  isStreaming: false,
+                  isStopped: true,
+                }
+              : m
+          )
+        );
+        return;
+      }
+
       setBackendOnline(true);
       if (data) {
+        const finalContent = data.response || "Done.";
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId
@@ -269,7 +464,7 @@ export default function Home() {
                   ...mapMessage({
                     message_id: assistantMsgId,
                     role: "assistant",
-                    content: data.response || m.content || "Done.",
+                    content: finalContent || m.content || "Done.",
                     ...data,
                   }),
                   isStreaming: false,
@@ -281,29 +476,86 @@ export default function Home() {
         const mem = data.debug_flow?.memory;
         if (mem) {
           setMemoryStats(mem);
-          setMemoryCount(mem.total_messages ?? messages.length + 2);
+          if (mem.total_messages != null) setMemoryCount(mem.total_messages);
+          else setMemoryCount((prev) => prev + 2);
         } else {
           setMemoryCount((prev) => prev + 2);
         }
-        await loadThreads();
-        if (data.file_id) await loadFiles();
+
+        // Optimistic local thread upsert instead of refetching the full thread list
+        upsertThreadLocally({
+          threadId: activeThreadId,
+          title: data.thread_title || text.slice(0, 50),
+          lastMessage: finalContent.replace(/\s+/g, " ").trim().slice(0, 220),
+          lastIntent: data.intent,
+          messageCount: mem?.total_messages,
+        });
+
+        if (data.pending_approvals?.length > 0) {
+          refreshPendingCount();
+          toast("MongoDB write queued for HITL approval.", { tone: "warning" });
+        }
+        if (data.file_id) {
+          await loadFiles();
+          toast(`Created ${data.display_name || data.file_name || "file"}.`, { tone: "success" });
+        }
       }
     } catch (err) {
+      if (err?.name === "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  content: m.content || "_Generation stopped._",
+                  isStreaming: false,
+                  isStopped: true,
+                }
+              : m
+          )
+        );
+        return;
+      }
+      const errMsg = getErrorMessage(err, "Unable to reach ChatGun server.");
       setMessages((prev) =>
         prev.map((m) =>
           m.id === assistantMsgId
             ? {
                 ...m,
-                content: `Error: ${getErrorMessage(err, "Unable to reach ChatGun server.")}`,
+                content: `Error: ${errMsg}`,
                 isError: true,
                 isStreaming: false,
               }
             : m
         )
       );
+      toast(errMsg, { tone: "error" });
     } finally {
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null;
+      }
       setSending(false);
     }
+  };
+
+  const handleRegenerate = async (assistantMsgId) => {
+    if (sending) return;
+    const idx = messages.findIndex((m) => m.id === assistantMsgId);
+    if (idx <= 0) return;
+    let prompt = "";
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      if (messages[i].role === "user") {
+        prompt = messages[i].content;
+        break;
+      }
+    }
+    if (!prompt.trim()) return;
+    await handleSend(prompt);
+  };
+
+  const handleEditResend = async (_userMsgId, newText) => {
+    if (sending || !newText.trim()) return;
+    await handleSend(newText.trim());
   };
 
   const handleUploadFile = async (file) => {
@@ -311,17 +563,29 @@ export default function Home() {
     try {
       const res = await uploadFileForRag(file, activeThreadId);
       chatFiles.remember(activeThreadId, res.attached || []);
-      await Promise.all([loadFiles(), loadThreads()]);
+      upsertThreadLocally({
+        threadId: activeThreadId,
+        title: activeThreadTitle,
+      });
+      await loadFiles();
+      toast(
+        res.reused
+          ? `${file.name} attached from your library.`
+          : `Indexed ${file.name} for RAG.`,
+        { tone: "success" }
+      );
     } catch (err) {
+      const errMsg = getErrorMessage(err, "Failed to upload file.");
       setMessages((prev) => [
         ...prev,
         {
           id: createId(),
           role: "assistant",
-          content: `Upload error: ${getErrorMessage(err, "Failed to upload file.")}`,
+          content: `Upload error: ${errMsg}`,
           isError: true,
         },
       ]);
+      toast(errMsg, { tone: "error" });
     } finally {
       setUploading(false);
     }
@@ -330,6 +594,7 @@ export default function Home() {
   const handleAttach = async (fileIds) => {
     await chatFiles.attach(fileIds);
     await loadThreads();
+    toast("Attached PDF(s) to this chat.", { tone: "success" });
   };
 
   const handleRenameThread = async (threadId, title) => {
@@ -338,6 +603,7 @@ export default function Home() {
       prev.map((t) => (t.thread_id === threadId ? { ...t, title: updated.title } : t))
     );
     if (threadId === activeThreadId) setActiveThreadTitle(updated.title);
+    toast("Chat renamed.", { tone: "success" });
   };
 
   const handleDeleteThread = async (threadId) => {
@@ -348,6 +614,7 @@ export default function Home() {
       if (remaining.length > 0) await openThread(remaining[0].thread_id);
       else handleNewChat();
     }
+    toast("Chat deleted.", { tone: "info" });
   };
 
   const handleDeleteFile = async (fileId) => {
@@ -358,6 +625,7 @@ export default function Home() {
       chatFiles.attached.filter((item) => item.file_id !== fileId)
     );
     if (previewFile?.file_id === fileId) setPreviewFile(null);
+    toast("File deleted.", { tone: "info" });
   };
 
   const patchApprovalInMessages = useCallback((approvalId, patch) => {
@@ -384,9 +652,11 @@ export default function Home() {
         decision_note: note || "",
         result: res.result ?? res,
       });
+      refreshPendingCount();
+      toast("Approved & executed MongoDB write.", { tone: "success" });
       return res;
     },
-    [patchApprovalInMessages]
+    [patchApprovalInMessages, refreshPendingCount, toast]
   );
 
   const handleRejectDbWrite = useCallback(
@@ -394,160 +664,340 @@ export default function Home() {
       const res = await rejectDbWrite(approvalId, note);
       patchApprovalInMessages(approvalId, {
         status: res.approval?.status || res.status || "rejected",
-        decided_by: res.approval?.decided_by || "mcp_client",
+        decided_by: res.approval?.decided_by || "ui:demo-user",
         decision_note: res.approval?.decision_note || note || "",
       });
+      refreshPendingCount();
+      toast("Rejected pending MongoDB write.", { tone: "info" });
       return res;
     },
-    [patchApprovalInMessages]
+    [patchApprovalInMessages, refreshPendingCount, toast]
   );
 
-  const statusColor =
-    backendOnline === true
-      ? "bg-emerald-500"
-      : backendOnline === false
-        ? "bg-rose-500"
-        : "bg-amber-400";
+  const commands = useMemo(
+    () => [
+      {
+        id: "new-chat",
+        label: "New Chat",
+        group: "Actions",
+        shortcut: "Ctrl+Shift+N",
+        action: handleNewChat,
+      },
+      {
+        id: "view-chats",
+        label: "Go to Chats",
+        group: "Navigation",
+        action: () => setActiveView("chats"),
+      },
+      {
+        id: "view-approvals",
+        label: `Go to Approvals Inbox (${pendingApprovalsCount} pending)`,
+        group: "Navigation",
+        action: () => setActiveView("approvals"),
+      },
+      {
+        id: "view-memory",
+        label: "Go to Memory Manager (Phase 3)",
+        group: "Navigation",
+        action: () => setActiveView("memory"),
+      },
+      {
+        id: "view-playbooks",
+        label: "Go to Playbooks (Phase 5)",
+        group: "Navigation",
+        action: () => setActiveView("playbooks"),
+      },
+      {
+        id: "view-mcp",
+        label: "Go to MCP Server Registry (Phase 5)",
+        group: "Navigation",
+        action: () => setActiveView("mcp"),
+      },
+      {
+        id: "view-settings",
+        label: "Go to Settings",
+        group: "Navigation",
+        action: () => setActiveView("settings"),
+      },
+      {
+        id: "toggle-files",
+        label: showFilesDesktop ? "Hide Files Panel" : "Show Files Panel",
+        group: "Workspace",
+        action: () => setShowFilesDesktop((prev) => !prev),
+      },
+      {
+        id: "theme-light",
+        label: "Theme: Light",
+        group: "Appearance",
+        action: () => setTheme("light"),
+      },
+      {
+        id: "theme-dark",
+        label: "Theme: Dark",
+        group: "Appearance",
+        action: () => setTheme("dark"),
+      },
+      {
+        id: "theme-system",
+        label: "Theme: System",
+        group: "Appearance",
+        action: () => setTheme("system"),
+      },
+      {
+        id: "db-local",
+        label: "Database Profile: Local MongoDB (Active)",
+        group: "Database",
+        keywords: "atlas mongo",
+        action: () => setActiveView("settings"),
+      },
+      ...threads.slice(0, 8).map((t) => ({
+        id: `thread-${t.thread_id}`,
+        label: t.title,
+        group: "Recent Chats",
+        action: () => handleSelectThread(t.thread_id),
+      })),
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [handleNewChat, pendingApprovalsCount, showFilesDesktop, setTheme, threads]
+  );
+
+  const statusVariant =
+    backendOnline === true ? "online" : backendOnline === false ? "offline" : "connecting";
   const statusLabel =
     backendOnline === true
-      ? "AI Service Connected"
+      ? "Connected"
       : backendOnline === false
-        ? "AI Service Offline"
+        ? "Offline"
         : "Connecting...";
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-slate-50 text-slate-900">
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 sm:px-5">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setShowThreadsDesktop((prev) => !prev)}
-            title={showThreadsDesktop ? "Hide chat history" : "Show chat history"}
-            className="hidden rounded-lg border border-slate-200 p-1.5 text-slate-600 transition hover:bg-slate-50 lg:inline-flex cursor-pointer"
-          >
-            <SidebarIcon />
-          </button>
+    <div className="flex h-screen overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+      {/* Collapsible Left Navigation Rail (Desktop / Tablet) */}
+      <AppNavRail
+        activeView={activeView}
+        onSelectView={setActiveView}
+        collapsed={navCollapsed}
+        onToggleCollapse={() => setNavCollapsed((prev) => !prev)}
+        pendingApprovalsCount={pendingApprovalsCount}
+        theme={theme}
+        onCycleTheme={cycleTheme}
+        onOpenPalette={() => setPaletteOpen(true)}
+      />
 
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-sm font-bold text-white">
-            C
-          </div>
-          <div>
-            <h1 className="text-sm font-semibold leading-none text-slate-900">ChatGun</h1>
-            <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500">
-              <span className={`h-1.5 w-1.5 rounded-full ${statusColor}`} />
-              <span>{statusLabel}</span>
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 dark:border-slate-800 dark:bg-slate-900 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {activeView === "chats" && (
+              <button
+                type="button"
+                onClick={() => setShowThreadsDesktop((prev) => !prev)}
+                title={showThreadsDesktop ? "Hide chat history" : "Show chat history"}
+                aria-label={showThreadsDesktop ? "Hide chat history" : "Show chat history"}
+                className="hidden rounded-lg border border-slate-200 p-1.5 text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 lg:inline-flex cursor-pointer"
+              >
+                <SidebarIcon />
+              </button>
+            )}
+
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-xs font-bold text-white dark:bg-slate-100 dark:text-slate-900 md:hidden">
+              C
+            </div>
+
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {activeView === "chats"
+                    ? activeThreadTitle || "New Chat"
+                    : activeView.charAt(0).toUpperCase() + activeView.slice(1)}
+                </h1>
+                <StatusBadge variant={statusVariant} dot className="hidden sm:inline-flex">
+                  {statusLabel}
+                </StatusBadge>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 lg:hidden">
-            {[
-              ["threads", `Chats (${threads.length})`],
-              ["chat", "Chat"],
-              ["files", `Files (${files.length})`],
-            ].map(([id, label]) => (
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {/* Mobile view tabs */}
+            <div className="flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800 lg:hidden">
+              {[
+                ["threads", "Chats"],
+                ["chat", "Chat"],
+                ["files", "Files"],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setActiveView("chats");
+                    setMobileTab(id);
+                  }}
+                  className={`rounded-md px-2 py-1 text-[11px] font-medium transition cursor-pointer ${
+                    activeView === "chats" && mobileTab === id
+                      ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-900 dark:text-slate-100"
+                      : "text-slate-600 dark:text-slate-400"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveView("approvals")}
+              aria-label="Open approvals inbox"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 md:hidden cursor-pointer"
+            >
+              <ShieldIcon className="h-3.5 w-3.5" />
+              {pendingApprovalsCount > 0 && (
+                <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-bold text-white">
+                  {pendingApprovalsCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open command palette"
+              className="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 sm:inline-flex cursor-pointer"
+            >
+              <CommandIcon className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">Search</span>
+              <kbd className="rounded border border-slate-200 bg-white px-1 font-mono text-[10px] text-slate-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-400">
+                Ctrl+K
+              </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleNewChat}
+              disabled={sending}
+              aria-label="New chat"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+            >
+              <PlusIcon />
+              <span className="hidden sm:inline">New Chat</span>
+            </button>
+
+            {activeView === "chats" && (
               <button
-                key={id}
                 type="button"
-                onClick={() => setMobileTab(id)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-                  mobileTab === id ? "bg-white text-slate-900 shadow-2xs" : "text-slate-600"
-                }`}
+                onClick={() => setShowFilesDesktop((prev) => !prev)}
+                className="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 lg:inline-flex cursor-pointer"
               >
-                {label}
+                {showFilesDesktop ? "Hide Files" : `Files (${files.length})`}
               </button>
-            ))}
+            )}
           </div>
+        </header>
 
-          <button
-            type="button"
-            onClick={handleNewChat}
-            disabled={sending}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
-          >
-            <PlusIcon />
-            New Chat
-          </button>
+        <main className="flex min-h-0 flex-1 overflow-hidden">
+          {activeView === "chats" ? (
+            <>
+              <section
+                className={`w-full shrink-0 border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:w-72 ${
+                  mobileTab === "threads" ? "block" : "hidden"
+                } ${showThreadsDesktop ? "lg:block" : "lg:hidden"}`}
+              >
+                <ThreadsSidebar
+                  threads={threads}
+                  activeThreadId={activeThreadId}
+                  loading={threadsLoading}
+                  error={threadsError}
+                  disabled={sending}
+                  onNewChat={handleNewChat}
+                  onSelectThread={handleSelectThread}
+                  onRenameThread={handleRenameThread}
+                  onDeleteThread={handleDeleteThread}
+                />
+              </section>
 
-          <button
-            type="button"
-            onClick={() => setShowFilesDesktop((prev) => !prev)}
-            className="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 lg:inline-flex cursor-pointer"
-          >
-            {showFilesDesktop ? "Hide Files" : `Files (${files.length})`}
-          </button>
-        </div>
-      </header>
+              <section
+                className={`min-w-0 flex-1 ${
+                  mobileTab === "chat" ? "block" : "hidden"
+                } lg:block`}
+              >
+                <ChatArea
+                  threadTitle={activeThreadTitle}
+                  memoryCount={memoryCount}
+                  loadingThread={loadingThread}
+                  messages={messages}
+                  sending={sending}
+                  uploading={uploading}
+                  onSend={handleSend}
+                  onStop={handleStop}
+                  onRegenerate={handleRegenerate}
+                  onEditResend={handleEditResend}
+                  onUploadFile={handleUploadFile}
+                  attachedFiles={chatFiles.attached}
+                  onDetachFile={chatFiles.detach}
+                  onOpenLibrary={() => setLibraryOpen(true)}
+                  onPreviewFile={setPreviewFile}
+                  onApproveDbWrite={handleApproveDbWrite}
+                  onRejectDbWrite={handleRejectDbWrite}
+                />
+              </section>
 
-      <main className="flex min-h-0 flex-1 overflow-hidden">
-        <section
-          className={`w-full shrink-0 border-r border-slate-200 bg-white lg:w-72 ${
-            mobileTab === "threads" ? "block" : "hidden"
-          } ${showThreadsDesktop ? "lg:block" : "lg:hidden"}`}
-        >
-          <ThreadsSidebar
-            threads={threads}
+              <section
+                className={`w-full shrink-0 border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:w-88 xl:w-96 ${
+                  mobileTab === "files" ? "block" : "hidden"
+                } ${showFilesDesktop ? "lg:block" : "lg:hidden"}`}
+              >
+                <FilesPanel
+                  files={files}
+                  activeThreadId={activeThreadId}
+                  attachedFiles={chatFiles.attached}
+                  loading={filesLoading}
+                  error={filesError}
+                  onRefresh={loadFiles}
+                  onPreview={setPreviewFile}
+                  onDelete={handleDeleteFile}
+                />
+              </section>
+            </>
+          ) : activeView === "approvals" ? (
+            <section className="min-w-0 flex-1">
+              <ApprovalsView
+                onApprove={handleApproveDbWrite}
+                onReject={handleRejectDbWrite}
+                onCountChange={setPendingApprovalsCount}
+              />
+            </section>
+          ) : activeView === "settings" ? (
+            <section className="min-w-0 flex-1">
+              <SettingsView
+                theme={theme}
+                onSetTheme={setTheme}
+                backendOnline={backendOnline}
+                authMode={authMode}
+                authUser={authUser}
+                onOpenAuth={() => setAuthOpen(true)}
+                onLogout={handleLogout}
+              />
+            </section>
+          ) : (
+            <section className="min-w-0 flex-1">
+              <UpcomingView
+                viewId={activeView}
+                onBackToChats={() => setActiveView("chats")}
+              />
+            </section>
+          )}
+        </main>
+
+        {import.meta.env.DEV && (
+          <DevFlowPanel
             activeThreadId={activeThreadId}
-            loading={threadsLoading}
-            error={threadsError}
-            disabled={sending}
-            onNewChat={handleNewChat}
-            onSelectThread={handleSelectThread}
-            onRenameThread={handleRenameThread}
-            onDeleteThread={handleDeleteThread}
+            mongoMessageCount={messages.length}
+            memoryStats={memoryStats}
+            filesCount={files.length}
+            open={showDevFlow}
+            onToggle={() => setShowDevFlow((prev) => !prev)}
           />
-        </section>
-
-        <section
-          className={`min-w-0 flex-1 ${mobileTab === "chat" ? "block" : "hidden"} lg:block`}
-        >
-          <ChatArea
-            threadTitle={activeThreadTitle}
-            memoryCount={memoryCount}
-            loadingThread={loadingThread}
-            messages={messages}
-            sending={sending}
-            uploading={uploading}
-            onSend={handleSend}
-            onUploadFile={handleUploadFile}
-            attachedFiles={chatFiles.attached}
-            onDetachFile={chatFiles.detach}
-            onOpenLibrary={() => setLibraryOpen(true)}
-            onPreviewFile={setPreviewFile}
-            onApproveDbWrite={handleApproveDbWrite}
-            onRejectDbWrite={handleRejectDbWrite}
-          />
-        </section>
-
-        <section
-          className={`w-full shrink-0 border-l border-slate-200 bg-white lg:w-88 xl:w-96 ${
-            mobileTab === "files" ? "block" : "hidden"
-          } ${showFilesDesktop ? "lg:block" : "lg:hidden"}`}
-        >
-          <FilesPanel
-            files={files}
-            activeThreadId={activeThreadId}
-            attachedFiles={chatFiles.attached}
-            loading={filesLoading}
-            error={filesError}
-            onRefresh={loadFiles}
-            onPreview={setPreviewFile}
-            onDelete={handleDeleteFile}
-          />
-        </section>
-      </main>
-
-      {import.meta.env.DEV && (
-        <DevFlowPanel
-          activeThreadId={activeThreadId}
-          mongoMessageCount={messages.length}
-          memoryStats={memoryStats}
-          filesCount={files.length}
-          open={showDevFlow}
-          onToggle={() => setShowDevFlow((prev) => !prev)}
-        />
-      )}
+        )}
+      </div>
 
       <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
 
@@ -557,6 +1007,20 @@ export default function Home() {
           attached={chatFiles.attached}
           onAttach={handleAttach}
           onClose={() => setLibraryOpen(false)}
+        />
+      )}
+
+      <CommandPalette
+        open={paletteOpen}
+        commands={commands}
+        onClose={() => setPaletteOpen(false)}
+      />
+
+      {authReady && (authOpen || (authMode === "required" && !authUser)) && (
+        <AuthModal
+          required={authMode === "required" && !authUser}
+          onSuccess={handleAuthSuccess}
+          onClose={() => setAuthOpen(false)}
         />
       )}
     </div>
