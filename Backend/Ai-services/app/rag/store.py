@@ -28,6 +28,32 @@ def _where(user_id: str, file_ids: list[str]) -> dict:
     return {"$and": [{"user_id": user_id}, {"file_id": {"$in": file_ids}}]}
 
 
+def _pack_meta(user_id: str, file_id: str, c: dict, order: int) -> dict:
+    # ChromaDB forbids None metadata values; omit unset optional coordinates
+    meta: dict = {
+        "user_id": user_id,
+        "file_id": file_id,
+        "page": int(c.get("page") or 1),
+        "order": order,
+        "kind": str(c.get("kind") or "text"),
+    }
+    if c.get("filename"):
+        meta["filename"] = str(c["filename"])
+    if c.get("file_type"):
+        meta["file_type"] = str(c["file_type"])
+    if c.get("char_start") is not None:
+        meta["char_start"] = int(c["char_start"])
+    if c.get("char_end") is not None:
+        meta["char_end"] = int(c["char_end"])
+    if c.get("line_start") is not None:
+        meta["line_start"] = int(c["line_start"])
+    if c.get("line_end") is not None:
+        meta["line_end"] = int(c["line_end"])
+    if c.get("table_name"):
+        meta["table_name"] = str(c["table_name"])
+    return meta
+
+
 def add(user_id: str, file_id: str, chunks: list[dict], vectors: list) -> None:
     delete(user_id, file_id)  # re-indexing replaces old chunks
     for i in range(0, len(chunks), BATCH):
@@ -36,10 +62,7 @@ def add(user_id: str, file_id: str, chunks: list[dict], vectors: list) -> None:
             ids=[f"{file_id}:{i + j}" for j in range(len(part))],
             documents=[c["text"] for c in part],
             embeddings=vectors[i : i + BATCH],
-            metadatas=[
-                {"user_id": user_id, "file_id": file_id, "page": c["page"], "order": i + j}
-                for j, c in enumerate(part)
-            ],
+            metadatas=[_pack_meta(user_id, file_id, c, i + j) for j, c in enumerate(part)],
         )
 
 
@@ -55,14 +78,22 @@ def search(user_id: str, file_ids: list[str], vector: list[float], k: int) -> li
         query_embeddings=[vector],
         n_results=min(k, matching_count),
         where=where,
+        include=["documents", "metadatas", "distances"],
     )
-    return [{"text": t, **m} for t, m in zip(result["documents"][0], result["metadatas"][0])]
+    docs = result["documents"][0] if result.get("documents") else []
+    metas = result["metadatas"][0] if result.get("metadatas") else []
+    dists = result["distances"][0] if result.get("distances") else [0.0] * len(docs)
+    rows = []
+    for t, m, d in zip(docs, metas, dists):
+        similarity = round(max(0.0, min(1.0, 1.0 - float(d))), 4)
+        rows.append({"chunk_id": f"{m['file_id']}:{m.get('order', 0)}", "text": t, "vector_score": similarity, **m})
+    return rows
 
 
 def all_chunks(user_id: str, file_id: str) -> list[dict]:
     result = _collection().get(where=_where(user_id, [file_id]))
-    rows = [{"text": t, **m} for t, m in zip(result["documents"], result["metadatas"])]
-    return sorted(rows, key=lambda r: r["order"])
+    rows = [{"chunk_id": cid, "text": t, **m} for cid, t, m in zip(result["ids"], result["documents"], result["metadatas"])]
+    return sorted(rows, key=lambda r: r.get("order", 0))
 
 
 def delete(user_id: str, file_id: str) -> None:

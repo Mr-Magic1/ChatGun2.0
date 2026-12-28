@@ -26,3 +26,5 @@ CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 150
 TOP_K = 6
 MAX_CONTEXT_CHARS = 60_000
+RAG_RERANK_MODE = os.getenv("RAG_RERANK_MODE", "lexical").strip().lower()
+RAG_RERANK_MODEL = os.getenv("RAG_RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2").strip()

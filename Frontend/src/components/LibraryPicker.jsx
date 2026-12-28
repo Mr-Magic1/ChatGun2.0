@@ -9,11 +9,10 @@ export default function LibraryPicker({ files, attached, onAttach, onClose }) {
   const [saving, setSaving] = useState(false);
 
   const attachedIds = new Set(attached.map((f) => f.file_id));
-  const pdfs = files.filter(
+  const libraryFiles = files.filter(
     (f) =>
       f.source === "uploaded" &&
-      f.file_type === "pdf" &&
-      f.display_name.toLowerCase().includes(search.toLowerCase())
+      (f.display_name || f.filename || "").toLowerCase().includes(search.toLowerCase())
   );
 
   const toggle = (id) =>
@@ -39,17 +38,17 @@ export default function LibraryPicker({ files, attached, onAttach, onClose }) {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="PDF library"
+        aria-label="Uploaded file library"
         className="flex max-h-[80vh] w-full max-w-md flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
       >
         <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Add PDFs to this chat
+          Add files to this chat
         </h2>
-        <SearchInput value={search} onChange={setSearch} placeholder="Search your PDFs..." />
+        <SearchInput value={search} onChange={setSearch} placeholder="Search uploaded files..." />
         {error && <p className="text-xs text-rose-700 dark:text-rose-400">{error}</p>}
         <ul className="min-h-0 flex-1 overflow-y-auto">
-          {pdfs.map((f) => (
+          {libraryFiles.map((f) => (
             <li key={f.file_id}>
               <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-slate-800 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800">
                 <input
@@ -59,13 +58,16 @@ export default function LibraryPicker({ files, attached, onAttach, onClose }) {
                   onChange={() => toggle(f.file_id)}
                   className="accent-slate-900 dark:accent-slate-100"
                 />
-                <span className="truncate">{f.display_name}</span>
+                <span className="truncate">{f.display_name || f.filename}</span>
+                <span className="ml-auto shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                  {f.file_type}
+                </span>
               </label>
             </li>
           ))}
-          {!pdfs.length && (
+          {!libraryFiles.length && (
             <li className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
-              No PDFs found.
+              No uploaded files found.
             </li>
           )}
         </ul>

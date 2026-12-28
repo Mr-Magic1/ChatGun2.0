@@ -9,9 +9,10 @@ import {
   isPreviewableType,
   isVideoType,
 } from "../utils/fileHelpers.js";
-import { CloseIcon, DocIcon, DownloadIcon } from "./Icons.jsx";
+import { CloseIcon, ColumnsIcon, DocIcon, DownloadIcon } from "./Icons.jsx";
+import PdfCitationViewer from "./PdfCitationViewer.jsx";
 
-export default function FilePreviewModal({ file, onClose }) {
+export default function FilePreviewModal({ file, onClose, onPinSplitView }) {
   useEffect(() => {
     if (!file) return undefined;
     const onKeyDown = (e) => {
@@ -27,9 +28,11 @@ export default function FilePreviewModal({ file, onClose }) {
   const displayName = file.display_name || file.filename;
   const previewUrl = getPreviewUrl(file.file_id);
   const canPreview = isPreviewableType(file.file_type);
+  const isPdf = (file.file_type || "").toLowerCase() === "pdf";
   const isImage = isImageType(file.file_type);
   const isVideo = isVideoType(file.file_type);
   const isAudio = isAudioType(file.file_type);
+  const targetPage = file.page || file.initialPage || 1;
 
   return (
     <div
@@ -40,7 +43,7 @@ export default function FilePreviewModal({ file, onClose }) {
       aria-label={`Preview ${displayName}`}
     >
       <div
-        className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        className="flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
@@ -49,9 +52,16 @@ export default function FilePreviewModal({ file, onClose }) {
               {badge.label}
             </span>
             <div className="min-w-0">
-              <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                {displayName}
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {displayName}
+                </h3>
+                {isPdf && file.page && (
+                  <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                    p. {file.page}
+                  </span>
+                )}
+              </div>
               {(file.file_size != null || file.created_at) && (
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {[formatFileSize(file.file_size), formatTimestamp(file.created_at)]
@@ -63,6 +73,17 @@ export default function FilePreviewModal({ file, onClose }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {isPdf && onPinSplitView && (
+              <button
+                type="button"
+                onClick={() => onPinSplitView(file)}
+                className="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 lg:inline-flex cursor-pointer"
+                title="Pin PDF beside chat"
+              >
+                <ColumnsIcon />
+                Split View
+              </button>
+            )}
             <button
               type="button"
               onClick={() => triggerFileDownload(file.file_id, file.filename)}
@@ -82,7 +103,7 @@ export default function FilePreviewModal({ file, onClose }) {
           </div>
         </div>
 
-        <div className="flex flex-1 items-center justify-center overflow-auto bg-slate-50 p-4 dark:bg-slate-950">
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-slate-50 dark:bg-slate-950">
           {!canPreview ? (
             <div className="max-w-md rounded-xl border border-slate-200 bg-white p-6 text-center shadow-xs dark:border-slate-800 dark:bg-slate-900">
               <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
@@ -102,20 +123,29 @@ export default function FilePreviewModal({ file, onClose }) {
                 Download {badge.label}
               </button>
             </div>
+          ) : isPdf ? (
+            <PdfCitationViewer
+              key={`${file.file_id}-${targetPage}-${file.char_start ?? ""}`}
+              fileId={file.file_id}
+              initialPage={targetPage}
+              highlightText={file.excerpt || file.highlightText || ""}
+              charStart={file.char_start}
+              charEnd={file.char_end}
+            />
           ) : isImage ? (
             <img
               src={previewUrl}
               alt={displayName}
-              className="max-h-[75vh] w-auto rounded-lg border border-slate-200 bg-white object-contain shadow-xs dark:border-slate-700"
+              className="m-4 max-h-[75vh] w-auto rounded-lg border border-slate-200 bg-white object-contain shadow-xs dark:border-slate-700"
             />
           ) : isVideo ? (
             <video
               src={previewUrl}
               controls
-              className="max-h-[75vh] w-full rounded-lg border border-slate-200 bg-black shadow-xs dark:border-slate-700"
+              className="m-4 max-h-[75vh] w-full rounded-lg border border-slate-200 bg-black shadow-xs dark:border-slate-700"
             />
           ) : isAudio ? (
-            <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 text-center shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="m-4 w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 text-center shadow-xs dark:border-slate-800 dark:bg-slate-900">
               <p className="mb-3 truncate text-sm font-medium text-slate-800 dark:text-slate-200">
                 {displayName}
               </p>
@@ -125,7 +155,7 @@ export default function FilePreviewModal({ file, onClose }) {
             <iframe
               src={previewUrl}
               title={displayName}
-              className="h-[75vh] w-full rounded-lg border border-slate-200 bg-white dark:border-slate-700"
+              className="h-full w-full bg-white"
             />
           )}
         </div>

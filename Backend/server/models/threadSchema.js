@@ -7,6 +7,7 @@ const threadSchema = new mongoose.Schema(
     title: { type: String, default: "New Chat", maxlength: 120 },
     fileIds: { type: [String], default: [] }, // PDFs attached to this chat
     dbProfileId: { type: String, default: "local" },
+    incognito: { type: Boolean, default: false },
     lastMessage: { type: String, default: "" },
     lastIntent: { type: String, default: null },
     messageCount: { type: Number, default: 0 },

@@ -15,7 +15,7 @@ import {
 const NAV_ITEMS = [
   { id: "chats", label: "Chats", Icon: ChatIcon },
   { id: "approvals", label: "Approvals", Icon: ShieldIcon },
-  { id: "memory", label: "Memory", Icon: BrainIcon, phase: "P3" },
+  { id: "memory", label: "Memory", Icon: BrainIcon },
   { id: "playbooks", label: "Playbooks", Icon: PlaybookIcon, phase: "P5" },
   { id: "mcp", label: "MCP Servers", Icon: PlugIcon, phase: "P5" },
   { id: "settings", label: "Settings", Icon: SettingsIcon },

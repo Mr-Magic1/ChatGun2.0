@@ -2,6 +2,15 @@ import ai from "../services/aiService.js";
 import { finishTurn, toIntent } from "../services/chatService.js";
 import { resolveProfileForInternal } from "../services/dbProfileService.js";
 import { listAttached } from "../services/fileService.js";
+import {
+  findMemoriesForForget,
+  formatForgetResponse,
+  getMemorySettings,
+  getPinnedForContext,
+  runBackgroundExtraction,
+  saveExplicitMemory,
+} from "../services/memoryService.js";
+import Message from "../models/messageSchema.js";
 import Thread from "../models/threadSchema.js";
 import { ensureThread } from "../services/threadService.js";
 import { HttpError } from "../utils/httpError.js";
@@ -23,10 +32,33 @@ export async function streamChat(req, res) {
       { $set: { dbProfileId: profileId } }
     );
   }
-  const dbProfile = await resolveProfileForInternal(userId, profileId);
-  const files = await listAttached(userId, thread.threadId);
+  const incognito = Boolean(thread.incognito || req.body?.incognito === true);
+  if (req.body?.incognito === true && !thread.incognito) {
+    await Thread.updateOne(
+      { userId, threadId: thread.threadId },
+      { $set: { incognito: true } }
+    );
+  }
+  // Cloud LLM routes must NEVER receive local_only memories (Phase 5 Ollama sets this true when local).
+  const allowLocalOnlyMemories = false;
 
-  const upstream = await ai.post("/chat/stream",
+  const [dbProfile, files, pinnedMemories, prevAssistant] = await Promise.all([
+    resolveProfileForInternal(userId, profileId),
+    listAttached(userId, thread.threadId),
+    incognito
+      ? Promise.resolve([])
+      : getPinnedForContext(userId, profileId, thread.threadId, {
+          includeLocalOnly: allowLocalOnlyMemories,
+        }),
+    incognito
+      ? Promise.resolve(null)
+      : Message.findOne({ userId, threadId: thread.threadId, role: "assistant" })
+          .sort({ createdAt: -1 })
+          .select("content"),
+  ]);
+
+  const upstream = await ai.post(
+    "/chat/stream",
     {
       message,
       thread_id: thread.threadId,
@@ -35,6 +67,9 @@ export async function streamChat(req, res) {
       db_profile_id: profileId,
       db_profile: dbProfile,
       dry_run: Boolean(req.body?.dry_run),
+      incognito,
+      pinned_memories: pinnedMemories,
+      allow_local_only_memories: allowLocalOnlyMemories,
     },
     { responseType: "stream" }
   );
@@ -43,10 +78,69 @@ export async function streamChat(req, res) {
     if (!res.writableEnded) upstream.data.destroy(); // user left: stop generating
   });
 
+  let extractionJob = null;
+
   try {
     for await (const { event, data } of readSse(upstream.data)) {
       if (event === "done") {
-        sendSse(res, "done", await finishTurn({ userId, thread, message, done: data }));
+        let responseOverride = null;
+        let memorySaved = null;
+        let forgetCandidates = [];
+        const memAction = data.memory_action || null;
+
+        if (memAction?.action === "remember") {
+          if (incognito) {
+            responseOverride =
+              "**Incognito (No-Memory) mode** is enabled for this chat, so I did not save that memory.";
+            sendSse(res, "token", { text: `\n\n${responseOverride}` });
+          } else {
+            try {
+              const saved = await saveExplicitMemory(userId, {
+                ...memAction,
+                source_thread_id: thread.threadId,
+              });
+              memorySaved = saved.memory;
+              if (saved.duplicate) {
+                responseOverride = `That memory is already saved and pinned (**${saved.memory.type}**, scope: \`${saved.memory.scope}\`):\n> ${saved.memory.content}`;
+                sendSse(res, "token", { text: "\n\n*(Matched an existing memory — kept pinned without duplicating.)*" });
+              }
+            } catch (err) {
+              responseOverride = err.message || "Could not save that memory.";
+              sendSse(res, "token", { text: `\n\n**Blocked:** ${responseOverride}` });
+            }
+          }
+        } else if (memAction?.action === "forget") {
+          forgetCandidates = await findMemoriesForForget(userId, memAction.query);
+          responseOverride = formatForgetResponse(memAction.query, forgetCandidates);
+          sendSse(res, "token", { text: responseOverride });
+        }
+
+        const payload = await finishTurn({
+          userId,
+          thread,
+          message,
+          done: data,
+          responseOverride,
+          memorySaved,
+          forgetCandidates,
+        });
+        sendSse(res, "done", payload);
+
+        if (!incognito && !memAction && data.route !== "memory" && message.length >= 8) {
+          const settings = await getMemorySettings(userId).catch(() => ({ auto_extract: true }));
+          if (settings.auto_extract) {
+            extractionJob = {
+              userId,
+              threadId: thread.threadId,
+              dbProfileId: profileId,
+              userMessage: message,
+              assistantMessage: payload.response,
+              previousAssistantMessage: prevAssistant?.content || "",
+              intent: payload.intent,
+              userMessageId: payload.user_message_id,
+            };
+          }
+        }
       } else if (event === "status") {
         sendSse(res, "status", { intent: toIntent(data) });
       } else {
@@ -58,4 +152,13 @@ export async function streamChat(req, res) {
     sendSse(res, "error", { message: "The response was interrupted." });
   }
   res.end();
+
+  // Trigger Long-Term Memory extraction asynchronously AFTER stream closes
+  if (extractionJob) {
+    setImmediate(() => {
+      runBackgroundExtraction(extractionJob).catch((err) => {
+        console.warn("Background LTM extraction skipped:", err.message);
+      });
+    });
+  }
 }

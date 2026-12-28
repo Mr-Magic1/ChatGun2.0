@@ -11,6 +11,7 @@ import authRoutes from "./routes/authRoutes.js";
 import chatRoutes from "./routes/chatRoutes.js";
 import dbRoutes from "./routes/dbRoutes.js";
 import fileRoutes from "./routes/fileRoutes.js";
+import memoryRoutes from "./routes/memoryRoutes.js";
 import settingsRoutes from "./routes/settingsRoutes.js";
 import aiHealthRouter from "./routes/testRoute.js";
 import threadRoutes from "./routes/threadRoutes.js";
@@ -45,6 +46,7 @@ app.use("/api/chat", chatRoutes);
 app.use("/api/db", dbRoutes);
 app.use("/api/threads", threadRoutes);
 app.use("/api/files", fileRoutes);
+app.use("/api/memories", memoryRoutes);
 app.use("/api/settings", settingsRoutes);
 app.use(errorHandler); // keep last
 

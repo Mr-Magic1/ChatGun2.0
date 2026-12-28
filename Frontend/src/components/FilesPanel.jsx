@@ -7,8 +7,10 @@ import {
   isAudioType,
   isImageType,
   isPreviewableType,
+  isTabularType,
   isVideoType,
 } from "../utils/fileHelpers.js";
+import ChunksModal from "./ChunksModal.jsx";
 import { DocIcon, DownloadIcon, PreviewIcon, RefreshIcon, TrashIcon } from "./Icons.jsx";
 import ConfirmAction from "./ui/ConfirmAction.jsx";
 import EmptyState from "./ui/EmptyState.jsx";
@@ -32,6 +34,7 @@ export default function FilesPanel({
   onRefresh,
   onPreview,
   onDelete,
+  onReindex,
 }) {
   const [filter, setFilter] = useState("all");
   const [scope, setScope] = useState("all");
@@ -39,6 +42,8 @@ export default function FilesPanel({
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const [downloadingId, setDownloadingId] = useState(null);
+  const [reindexingId, setReindexingId] = useState(null);
+  const [chunksFile, setChunksFile] = useState(null);
   const [actionError, setActionError] = useState("");
 
   const filteredFiles = useMemo(() => {
@@ -74,6 +79,19 @@ export default function FilesPanel({
       setActionError(getErrorMessage(err, "Failed to download file"));
     } finally {
       setDownloadingId(null);
+    }
+  };
+
+  const handleReindex = async (fileId) => {
+    if (!onReindex || reindexingId) return;
+    setActionError("");
+    setReindexingId(fileId);
+    try {
+      await onReindex(fileId);
+    } catch (err) {
+      setActionError(getErrorMessage(err, "Re-index failed"));
+    } finally {
+      setReindexingId(null);
     }
   };
 
@@ -174,7 +192,7 @@ export default function FilesPanel({
             title={files.length === 0 ? "No files yet" : "No matching files"}
             description={
               files.length === 0
-                ? "Upload a PDF or ask ChatGun to create a PDF, DOCX, PPTX, or image."
+                ? "Upload PDF, DOCX, PPTX, MD, code, CSV, or Excel files — or ask ChatGun to create one."
                 : "Try clearing the search or filter."
             }
           />
@@ -187,6 +205,10 @@ export default function FilesPanel({
               const isConfirming = confirmDeleteId === file.file_id;
               const isDeleting = deletingId === file.file_id;
               const isDownloading = downloadingId === file.file_id;
+              const isReindexing = reindexingId === file.file_id;
+              const isUploaded = file.source === "uploaded";
+              const isFailed = file.index_status === "failed";
+              const hasTables = isTabularType(file.file_type) || (file.rag_tables?.length || 0) > 0;
 
               return (
                 <li
@@ -218,16 +240,30 @@ export default function FilesPanel({
                     )}
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <p
                           className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100"
                           title={file.filename}
                         >
                           {file.display_name || file.filename}
                         </p>
-                        {file.source === "uploaded" && (
-                          <span className="shrink-0 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-500/15 dark:text-sky-300">
-                            {file.rag_indexed ? `RAG (${file.rag_chunks})` : "Uploaded"}
+                        {isUploaded && (
+                          <span
+                            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              isFailed
+                                ? "bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
+                                : hasTables
+                                  ? "bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300"
+                                  : "bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300"
+                            }`}
+                          >
+                            {isFailed
+                              ? "Index failed"
+                              : hasTables
+                                ? `SQL (${file.rag_tables?.length || 1})`
+                                : file.rag_indexed
+                                  ? `RAG (${file.rag_chunks})`
+                                  : "Uploaded"}
                           </span>
                         )}
                       </div>
@@ -256,6 +292,28 @@ export default function FilesPanel({
                               <PreviewIcon />
                               Preview
                             </button>
+                            {isUploaded && (
+                              <button
+                                type="button"
+                                onClick={() => setChunksFile(file)}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                                title="View indexed chunks & DuckDB tables"
+                              >
+                                Chunks
+                              </button>
+                            )}
+                            {isUploaded && onReindex && (
+                              <button
+                                type="button"
+                                disabled={isReindexing}
+                                onClick={() => handleReindex(file.file_id)}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                                title="Re-index file into Hybrid RAG"
+                              >
+                                <RefreshIcon className={`h-3 w-3 ${isReindexing ? "animate-spin" : ""}`} />
+                                {isReindexing ? "..." : "Re-index"}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleDownload(file)}
@@ -264,7 +322,7 @@ export default function FilesPanel({
                               title="Download file"
                             >
                               <DownloadIcon className="h-3 w-3" />
-                              {isDownloading ? "..." : "Download"}
+                              {isDownloading ? "..." : "DL"}
                             </button>
                             <button
                               type="button"
@@ -274,7 +332,6 @@ export default function FilesPanel({
                               aria-label={`Delete ${file.display_name || file.filename}`}
                             >
                               <TrashIcon />
-                              Delete
                             </button>
                           </>
                         )}
@@ -287,6 +344,8 @@ export default function FilesPanel({
           </ul>
         )}
       </div>
+
+      {chunksFile && <ChunksModal file={chunksFile} onClose={() => setChunksFile(null)} />}
     </aside>
   );
 }

@@ -146,6 +146,16 @@ function summarizeApiEvent(method, url, data) {
     if (method === "DELETE") return "Deleted secret from vault";
   }
   if (url === "/api/settings/diagnostics") return "Loaded environment diagnostics";
+  if (url.startsWith("/api/memories/settings")) return "Updated LTM auto-extract setting";
+  if (url.startsWith("/api/memories")) {
+    if (method === "GET") return `Loaded ${data?.count ?? (data?.memories?.length || 0)} long-term memories`;
+    if (method === "POST" && url.endsWith("/export")) return `Exported ${data?.count ?? 0} memories`;
+    if (method === "POST" && url.endsWith("/import")) return `Imported ${data?.imported ?? 0} memories`;
+    if (method === "POST" && url.endsWith("/clear")) return `Cleared ${data?.deleted_count ?? 0} memories`;
+    if (method === "POST") return "Saved long-term memory";
+    if (method === "PATCH") return "Updated long-term memory";
+    if (method === "DELETE") return "Deleted long-term memory";
+  }
   if (url.startsWith("/api/auth/")) return `Auth: ${url.replace("/api/auth/", "")}`;
   if (url === "/api/AI/health") return "Gateway -> AI Service health check OK";
   return data?.message || "Completed";
@@ -233,7 +243,7 @@ function parseSseFrame(frame) {
 export async function streamChatMessage(
   message,
   threadId,
-  { onStatus, onToken, signal, dbProfileId = "local", dryRun = false } = {}
+  { onStatus, onToken, signal, dbProfileId = "local", dryRun = false, incognito = false } = {}
 ) {
   const startedAt = performance.now();
   const headers = { "Content-Type": "application/json" };
@@ -247,6 +257,7 @@ export async function streamChatMessage(
       thread_id: threadId,
       db_profile_id: dbProfileId || "local",
       dry_run: Boolean(dryRun),
+      incognito: Boolean(incognito),
     }),
     signal,
   });
@@ -366,13 +377,29 @@ export async function fetchGeneratedFiles() {
   return data.files || [];
 }
 
-export async function uploadFileForRag(file, threadId) {
+export async function uploadFileForRag(file, threadId, { onProgress } = {}) {
   const form = new FormData();
   form.append("file", file);
   form.append("thread_id", threadId);
   const { data } = await api.post("/api/files/upload", form, {
     timeout: 180000,
+    onUploadProgress: (evt) => {
+      if (!onProgress || !evt.total) return;
+      onProgress(Math.min(99, Math.round((evt.loaded * 100) / evt.total)));
+    },
   });
+  return data;
+}
+
+export async function fetchFileChunks(fileId, limit = 200) {
+  const { data } = await api.get(`/api/files/${encodeURIComponent(fileId)}/chunks`, {
+    params: { limit },
+  });
+  return data;
+}
+
+export async function reindexFile(fileId) {
+  const { data } = await api.post(`/api/files/${encodeURIComponent(fileId)}/reindex`);
   return data;
 }
 
@@ -383,6 +410,13 @@ export async function deleteGeneratedFile(fileId) {
 
 export function getPreviewUrl(fileId) {
   return `${SERVER_URL}/api/files/${encodeURIComponent(fileId)}/preview`;
+}
+
+export async function fetchFileArrayBuffer(fileId) {
+  const response = await api.get(`/api/files/${encodeURIComponent(fileId)}/preview`, {
+    responseType: "arraybuffer",
+  });
+  return response.data;
 }
 
 export async function triggerFileDownload(fileId, filename = "download") {
@@ -581,6 +615,59 @@ export async function setThreadDbProfile(threadId, dbProfileId) {
     { db_profile_id: dbProfileId }
   );
   return data.thread;
+}
+
+export async function setThreadIncognito(threadId, incognito) {
+  const { data } = await api.patch(
+    `/api/threads/${encodeURIComponent(threadId)}/incognito`,
+    { incognito: Boolean(incognito) }
+  );
+  return data.thread;
+}
+
+export async function fetchMemories(params = {}) {
+  const { data } = await api.get("/api/memories", { params });
+  return data.memories || [];
+}
+
+export async function createMemory(payload) {
+  const { data } = await api.post("/api/memories", payload);
+  return data.memory;
+}
+
+export async function updateMemory(memoryId, patch) {
+  const { data } = await api.patch(`/api/memories/${encodeURIComponent(memoryId)}`, patch);
+  return data.memory;
+}
+
+export async function deleteMemory(memoryId) {
+  const { data } = await api.delete(`/api/memories/${encodeURIComponent(memoryId)}`);
+  return data;
+}
+
+export async function exportMemories() {
+  const { data } = await api.post("/api/memories/export");
+  return data;
+}
+
+export async function importMemories(memories) {
+  const { data } = await api.post("/api/memories/import", { memories });
+  return data;
+}
+
+export async function clearMemories(scope = "all") {
+  const { data } = await api.post("/api/memories/clear", { scope });
+  return data;
+}
+
+export async function fetchMemorySettings() {
+  const { data } = await api.get("/api/memories/settings");
+  return data.settings || { auto_extract: true };
+}
+
+export async function updateMemorySettings(payload) {
+  const { data } = await api.patch("/api/memories/settings", payload);
+  return data.settings || { auto_extract: true };
 }
 
 export default api;

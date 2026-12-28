@@ -5,6 +5,7 @@ from app.graph.context import build_messages
 from app.graph.state import ChatState, FileMode, Route
 from app.llm import get_llm
 from app.logging_utils import get_logger
+from app.memory import commands
 
 logger = get_logger("node.router")
 
@@ -17,16 +18,21 @@ class RoutePlan(BaseModel):
 
 async def router(state: ChatState) -> dict:
     names = ", ".join(f["name"] for f in state.get("files", [])) or "none"
-    # state still holds last turn's values, so clear them before building the prompt
-    clean = {**state, "context": "", "file_mode": "none"}
     last = str(state["messages"][-1].text)
-    try:
-        plan = await get_llm().with_structured_output(RoutePlan).ainvoke(
-            build_messages(clean, prompts.ROUTER.format(files=names))
-        )
-    except Exception:
-        logger.exception("Router failed, falling back to chat")
-        plan = RoutePlan(route="chat", query=last)
+
+    # Fast deterministic path for explicit "Remember that..." / "Forget..." commands
+    if commands.parse_memory_command(last):
+        plan = RoutePlan(route="memory", file_mode="none", query=last)
+    else:
+        # state still holds last turn's values, so clear them before building the prompt
+        clean = {**state, "context": "", "file_mode": "none", "memories_used": []}
+        try:
+            plan = await get_llm().with_structured_output(RoutePlan).ainvoke(
+                build_messages(clean, prompts.ROUTER.format(files=names))
+            )
+        except Exception:
+            logger.exception("Router failed, falling back to chat")
+            plan = RoutePlan(route="chat", query=last)
 
     return {
         "route": plan.route,
@@ -36,5 +42,6 @@ async def router(state: ChatState) -> dict:
         "sources": [],
         "artifact": None,
         "pending_approvals": [],
+        "memory_action": None,
         "memory_updated": False,
     }

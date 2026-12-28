@@ -17,6 +17,7 @@ const userSchema = new mongoose.Schema(
     passwordHash: { type: String, default: "" },
     avatar: { type: String, default: "" },
     role: { type: String, enum: ["user", "admin"], default: "user" },
+    ltmAutoExtract: { type: Boolean, default: true },
     refreshSessions: { type: [refreshSessionSchema], default: [] },
     // Legacy optional field kept for backward compatibility with older dev records
     firebaseUid: { type: String },

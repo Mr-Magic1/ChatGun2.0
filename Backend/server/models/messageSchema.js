@@ -1,5 +1,37 @@
 import mongoose from "mongoose";
 
+const ragSourceSchema = new mongoose.Schema(
+  {
+    fileId: String,
+    filename: String,
+    fileType: String,
+    page: Number,
+    charStart: Number,
+    charEnd: Number,
+    lineStart: Number,
+    lineEnd: Number,
+    excerpt: String,
+    vectorScore: Number,
+    bm25Score: Number,
+    rrfScore: Number,
+    rerankScore: Number,
+    matchedBy: { type: [String], default: [] },
+  },
+  { _id: false }
+);
+
+const memoryUsedSchema = new mongoose.Schema(
+  {
+    memoryId: String,
+    type: String,
+    content: String,
+    scope: String,
+    sensitivity: String,
+    pinned: Boolean,
+  },
+  { _id: false }
+);
+
 const messageSchema = new mongoose.Schema(
   {
     messageId: {
@@ -58,18 +90,15 @@ const messageSchema = new mongoose.Schema(
       default: null,
     },
     ragSources: {
-      type: [
-        {
-          fileId: String,
-          filename: String,
-          fileType: String,
-          page: Number,
-        },
-      ],
+      type: [ragSourceSchema],
       default: [],
     },
     pendingApprovals: {
       type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
+    memoriesUsed: {
+      type: [memoryUsedSchema],
       default: [],
     },
   },

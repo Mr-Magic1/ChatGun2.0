@@ -6,6 +6,7 @@ from app.graph.nodes.chat import chat
 from app.graph.nodes.database import database
 from app.graph.nodes.document import document
 from app.graph.nodes.image import image
+from app.graph.nodes.memory_cmd import memory_cmd
 from app.graph.nodes.retrieve import retrieve
 from app.graph.nodes.router import router
 from app.graph.nodes.summarize import summarize
@@ -17,6 +18,7 @@ WORKERS = {
     "image": image,
     "calculate": calculate,
     "database": database,
+    "memory": memory_cmd,
 }
 
 

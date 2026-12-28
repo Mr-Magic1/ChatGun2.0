@@ -27,10 +27,10 @@ export default function ToastProvider({ children }) {
   }, []);
 
   const toast = useCallback(
-    (message, { tone = "info", duration = 3200 } = {}) => {
+    (message, { tone = "info", duration = 3200, action = null } = {}) => {
       if (!message) return;
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setItems((prev) => [...prev.slice(-3), { id, message, tone }]);
+      setItems((prev) => [...prev.slice(-3), { id, message, tone, action }]);
       if (duration > 0) {
         const timer = window.setTimeout(() => dismiss(id), duration);
         timersRef.current.set(id, timer);
@@ -63,7 +63,20 @@ export default function ToastProvider({ children }) {
               TONE_CLASSES[item.tone] || TONE_CLASSES.info
             }`}
           >
-            <span className="leading-snug">{item.message}</span>
+            <span className="flex-1 leading-snug">{item.message}</span>
+            {item.action?.label && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = item.action.onClick;
+                  dismiss(item.id);
+                  fn?.();
+                }}
+                className="shrink-0 rounded-md border border-current/25 px-2 py-0.5 text-[11px] font-semibold transition hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                {item.action.label}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => dismiss(item.id)}

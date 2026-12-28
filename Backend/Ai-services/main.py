@@ -4,7 +4,7 @@ from uuid import uuid4
 from fastapi import Depends, FastAPI, Request
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-from app.api import chat, mongodb, rag
+from app.api import chat, memory, mongodb, rag
 from app.api.deps import require_internal_key
 from app.config import CHECKPOINT_DB
 from app.graph.builder import build_graph
@@ -49,6 +49,7 @@ async def correlation_id_middleware(request: Request, call_next):
 
 
 app.include_router(chat.router)
+app.include_router(memory.router)
 app.include_router(rag.router)
 app.include_router(mongodb.router)
 

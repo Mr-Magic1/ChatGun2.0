@@ -18,7 +18,12 @@ export async function getThreads(req, res) {
 }
 
 export async function createThread(req, res) {
-  const thread = await ensureThread(req.userId, req.body?.thread_id || crypto.randomUUID());
+  const incognito = typeof req.body?.incognito === "boolean" ? req.body.incognito : undefined;
+  const thread = await ensureThread(
+    req.userId,
+    req.body?.thread_id || crypto.randomUUID(),
+    { incognito }
+  );
   res.json({ success: true, thread: formatThread(thread) });
 }
 
@@ -67,6 +72,21 @@ export async function setDbProfile(req, res) {
   res.json({
     success: true,
     thread: { ...formatThread(thread.toObject()), db_profile_id: profileId },
+  });
+}
+
+export async function setIncognito(req, res) {
+  if (typeof req.body?.incognito !== "boolean") {
+    throw new HttpError(400, "incognito must be a boolean.");
+  }
+  const thread = await ensureThread(req.userId, req.params.threadId);
+  await Thread.updateOne(
+    { userId: req.userId, threadId: thread.threadId },
+    { $set: { incognito: req.body.incognito } }
+  );
+  res.json({
+    success: true,
+    thread: { ...formatThread(thread.toObject()), incognito: req.body.incognito },
   });
 }
 

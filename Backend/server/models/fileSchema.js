@@ -11,8 +11,11 @@ const fileSchema = new mongoose.Schema(
     fileSize: { type: Number, required: true },
     source: { type: String, enum: ["uploaded", "generated"], required: true },
     threadId: String, // generated files only: the chat that created it
-    sha256: String, // uploads only: detects the same PDF uploaded twice
+    sha256: String, // uploads only: detects the same file uploaded twice
     ragChunks: { type: Number, default: 0 },
+    ragTables: { type: [String], default: [] },
+    indexStatus: { type: String, enum: ["indexed", "failed", "none"], default: "none" },
+    indexError: { type: String, default: "" },
     storagePath: { type: String, required: true },
     cloudUrl: { type: String, default: "" },
   },

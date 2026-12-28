@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from app.config import MAX_MESSAGES
 from app.logging_utils import get_logger, reset_log_context, set_log_context
 from app.mcp_client import call_tool
+from app.memory import commands, retriever
 
 router = APIRouter()
 logger = get_logger("api.chat")
@@ -40,6 +41,9 @@ class ChatRequest(BaseModel):
     db_profile_id: str = "local"
     db_profile: DbProfileConfig | None = None
     dry_run: bool = False
+    incognito: bool = False
+    pinned_memories: list[dict] = Field(default_factory=list)
+    allow_local_only_memories: bool = False
 
 
 def sse(event: str, data: dict) -> str:
@@ -93,6 +97,28 @@ async def run_turn(graph, body: ChatRequest):
         except Exception:
             logger.exception("Failed to register DB profile before chat turn", extra={"profile_id": profile_id})
 
+    # Retrieve Long-Term Memory (never retrieve in Incognito or explicit remember/forget commands)
+    allow_local_only = bool(body.allow_local_only_memories)
+    safe_pinned = [
+        m for m in body.pinned_memories
+        if isinstance(m, dict) and (allow_local_only or m.get("sensitivity") != "local_only")
+    ]
+    memories_used: list[dict] = []
+    if not body.incognito and not commands.parse_memory_command(body.message):
+        try:
+            memories_used = await asyncio.to_thread(
+                retriever.retrieve_memories,
+                user_id=body.user_id,
+                query=body.message,
+                scopes=["global", f"db_profile:{profile_id}", f"thread:{body.thread_id}"],
+                pinned_memories=safe_pinned,
+                local_only_candidates=[],
+                include_local_only=allow_local_only,
+            )
+        except Exception:
+            logger.warning("LTM retrieval failed; continuing without memories")
+            memories_used = []
+
     inputs = {
         "messages": [{"role": "user", "content": body.message}],
         "user_id": body.user_id,
@@ -101,6 +127,10 @@ async def run_turn(graph, body: ChatRequest):
         "db_profile_id": profile_id,
         "db_profile_meta": profile_meta,
         "dry_run": bool(body.dry_run),
+        "incognito": bool(body.incognito),
+        "allow_local_only_memories": allow_local_only,
+        "memories_used": memories_used,
+        "memory_action": None,
     }
     text, nodes = "", []
     log_tokens = set_log_context(thread_id=body.thread_id)
@@ -126,15 +156,34 @@ async def run_turn(graph, body: ChatRequest):
                 elif node in ("document", "image", "calculate", "database"):
                     text = str(update["messages"][-1].text)
                     yield sse("token", {"text": text})
+                elif node == "memory":
+                    text = str(update["messages"][-1].text)
+                    if (update.get("memory_action") or {}).get("action") != "forget":
+                        yield sse("token", {"text": text})
 
         state = (await graph.aget_state(config)).values
         artifact = await asyncio.to_thread(read_artifact, state.get("artifact"))
+        used_refs = [
+            {
+                "memory_id": m["memory_id"],
+                "type": m.get("type", "semantic"),
+                "content": m.get("content", ""),
+                "scope": m.get("scope", "global"),
+                "sensitivity": m.get("sensitivity", "standard"),
+                "pinned": bool(m.get("pinned")),
+                "score": m.get("score", 0.0),
+            }
+            for m in (state.get("memories_used") or [])
+            if m.get("memory_id") and (allow_local_only or m.get("sensitivity") != "local_only")
+        ]
         yield sse("done", {
             "response": text,
             "route": state["route"],
             "sources": state.get("sources", []),
             "artifact": artifact,
             "pending_approvals": state.get("pending_approvals", []),
+            "memories_used": used_refs,
+            "memory_action": state.get("memory_action"),
             "memory": {
                 "messages_in_window": len(state["messages"]),
                 "summary_threshold": MAX_MESSAGES,

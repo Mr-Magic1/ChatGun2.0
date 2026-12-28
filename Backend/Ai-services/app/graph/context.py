@@ -4,11 +4,39 @@ from app.graph import prompts
 from app.graph.state import ChatState
 
 
+def format_memories_block(memories: list[dict] | None, *, allow_local_only: bool = False) -> str:
+    """Format retrieved LTM items for prompt injection, enforcing local_only isolation."""
+    if not memories:
+        return ""
+    lines = []
+    for item in memories:
+        if item.get("sensitivity") == "local_only" and not allow_local_only:
+            continue
+        content = str(item.get("content") or "").replace("</long_term_memory>", "").strip()
+        if not content:
+            continue
+        meta_bits = [str(item.get("type") or "semantic")]
+        scope = str(item.get("scope") or "global")
+        if scope != "global":
+            meta_bits.append(scope)
+        if item.get("pinned"):
+            meta_bits.append("pinned")
+        lines.append(f"- [{' | '.join(meta_bits)}] {content}")
+    return "\n".join(lines)
+
+
 def build_messages(state: ChatState, system_prompt: str) -> list:
-    """System prompt + summary + retrieved PDF text + recent messages."""
+    """System prompt + summary + long-term memory + retrieved PDF text + recent messages."""
     parts = [system_prompt]
     if state.get("summary"):
         parts.append(f"Summary of earlier conversation:\n{state['summary']}")
+    if not state.get("incognito"):
+        ltm_block = format_memories_block(
+            state.get("memories_used"),
+            allow_local_only=bool(state.get("allow_local_only_memories")),
+        )
+        if ltm_block:
+            parts.append(prompts.LONG_TERM_MEMORY.format(memories=ltm_block))
     if state.get("context"):
         parts.append(prompts.WITH_CONTEXT.format(context=state["context"]))
     elif state.get("file_mode", "none") != "none" and not state.get("files"):

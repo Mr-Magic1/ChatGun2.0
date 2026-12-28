@@ -3,7 +3,7 @@ from typing import Annotated, Literal, TypedDict
 from langgraph.channels import UntrackedValue
 from langgraph.graph import MessagesState
 
-Route = Literal["chat", "document", "image", "calculate", "database"]
+Route = Literal["chat", "document", "image", "calculate", "database", "memory"]
 FileMode = Literal["none", "search", "whole"]
 
 
@@ -36,6 +36,8 @@ class ChatState(MessagesState):
     db_profile_id: str
     db_profile_meta: dict         # sanitized metadata only (never contains URI)
     dry_run: bool
+    incognito: bool
+    allow_local_only_memories: bool
 
     # router output
     route: Route
@@ -47,4 +49,6 @@ class ChatState(MessagesState):
     sources: list[Source]
     artifact: Artifact | None
     pending_approvals: list[dict]
+    memories_used: list[dict]
+    memory_action: dict | None
     memory_updated: bool

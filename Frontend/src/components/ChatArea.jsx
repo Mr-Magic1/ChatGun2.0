@@ -1,20 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getPreviewUrl, triggerFileDownload } from "../utils/axios.jsx";
 import {
+  formatFileSize,
   getFileBadge,
   isImageType,
   isPreviewableType,
+  isSupportedRagFile,
+  RAG_ACCEPT_ATTR,
 } from "../utils/fileHelpers.js";
 import AttachedFiles from "./AttachedFiles.jsx";
 import DbApprovalCard from "./DbApprovalCard.jsx";
 import {
   ArrowDownIcon,
+  BrainIcon,
   BranchIcon,
   CheckIcon,
   CopyIcon,
   EditIcon,
+  EyeOffIcon,
   RefreshIcon,
+  SparklesIcon,
   StopIcon,
+  TrashIcon,
   UploadIcon,
 } from "./Icons.jsx";
 import MarkdownRenderer from "./MarkdownRenderer.jsx";
@@ -59,7 +66,133 @@ const INTENT_LABELS = {
   image: "Image",
   calculation: "Math",
   database: "MongoDB",
+  memory: "Memory",
 };
+
+function MemoriesUsedPill({ memories, onOpenMemory }) {
+  const [expanded, setExpanded] = useState(false);
+  if (!memories?.length) return null;
+
+  return (
+    <div className="mt-2">
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        aria-expanded={expanded}
+        className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50/70 px-2.5 py-0.5 text-[11px] font-medium text-violet-700 transition hover:bg-violet-100 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-300 dark:hover:bg-violet-500/20 cursor-pointer"
+      >
+        <BrainIcon className="h-3 w-3" />
+        <span>
+          Used {memories.length} memor{memories.length === 1 ? "y" : "ies"}
+        </span>
+      </button>
+
+      {expanded && (
+        <div className="mt-1.5 space-y-1.5 rounded-xl border border-violet-200/80 bg-white p-2.5 text-xs shadow-2xs dark:border-violet-500/30 dark:bg-slate-900">
+          {memories.map((mem) => (
+            <button
+              key={mem.memory_id}
+              type="button"
+              onClick={() => onOpenMemory?.(mem.memory_id)}
+              className="flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-violet-50 dark:hover:bg-violet-500/10 cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-violet-700 dark:bg-violet-500/20 dark:text-violet-300">
+                    {mem.type || "semantic"}
+                  </span>
+                  {mem.scope && mem.scope !== "global" && (
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      {mem.scope}
+                    </span>
+                  )}
+                  {mem.pinned && (
+                    <span className="text-[9px] font-semibold text-slate-500 dark:text-slate-400">
+                      · pinned
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-xs text-slate-700 dark:text-slate-200">
+                  {mem.content}
+                </p>
+              </div>
+              {onOpenMemory && (
+                <span className="shrink-0 text-[10px] font-medium text-violet-600 dark:text-violet-300">
+                  Edit
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ForgetCandidatesCard({ candidates, onDeleteMemory }) {
+  const [deletedIds, setDeletedIds] = useState([]);
+  const [busyId, setBusyId] = useState(null);
+  if (!candidates?.length) return null;
+
+  const handleConfirm = async (mem) => {
+    if (!onDeleteMemory || busyId) return;
+    setBusyId(mem.memory_id);
+    try {
+      await onDeleteMemory(mem);
+      setDeletedIds((prev) => [...prev, mem.memory_id]);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="mt-2.5 space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/50 p-3 dark:border-amber-500/30 dark:bg-amber-500/10">
+      <p className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+        Confirm which memor{candidates.length === 1 ? "y" : "ies"} to forget:
+      </p>
+      {candidates.map((mem) => {
+        const isDeleted = deletedIds.includes(mem.memory_id);
+        return (
+          <div
+            key={mem.memory_id}
+            className="flex items-start justify-between gap-2 rounded-lg border border-amber-200/80 bg-white px-2.5 py-2 dark:border-amber-500/30 dark:bg-slate-900"
+          >
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+                <span className="font-semibold uppercase">{mem.type}</span>
+                <span>·</span>
+                <span className="font-mono">{mem.scope}</span>
+                {mem.sensitivity === "local_only" && (
+                  <span className="rounded bg-amber-100 px-1 font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                    local_only
+                  </span>
+                )}
+              </div>
+              <p className={`mt-0.5 text-xs ${isDeleted ? "line-through text-slate-400" : "text-slate-800 dark:text-slate-100"}`}>
+                {mem.content}
+              </p>
+            </div>
+            {isDeleted ? (
+              <span className="shrink-0 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                Deleted
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={busyId === mem.memory_id}
+                onClick={() => handleConfirm(mem)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300 cursor-pointer"
+              >
+                <TrashIcon className="h-2.5 w-2.5" />
+                {busyId === mem.memory_id ? "..." : "Delete"}
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function MessageAttachment({ message, onPreview }) {
   const [imgState, setImgState] = useState("loading"); // "loading" | "loaded" | "error"
@@ -257,6 +390,10 @@ export default function ChatArea({
   onEditResend,
   onForkMessage,
   onUploadFile,
+  onUploadFiles,
+  uploadQueue = [],
+  onRetryUpload,
+  onClearUploadQueue,
   onPreviewFile,
   attachedFiles,
   onDetachFile,
@@ -266,6 +403,11 @@ export default function ChatArea({
   onRollbackDbWrite,
   dryRun = false,
   onToggleDryRun,
+  incognito = false,
+  onToggleIncognito,
+  onOpenMemory,
+  onDeleteMemory,
+  onCitationClick,
 }) {
   const [input, setInput] = useState("");
   const [editingMsgId, setEditingMsgId] = useState(null);
@@ -324,23 +466,30 @@ export default function ChatArea({
     await onSend(trimmed);
   };
 
-  const handleFilePicked = async (file) => {
+  const handleFilesPicked = async (fileList) => {
     setDropError("");
-    if (!file) return;
-    const isPdf =
-      file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-    if (!isPdf) {
-      setDropError(`Only PDF files are supported right now ("${file.name}" skipped).`);
-      return;
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+    const valid = incoming.filter(isSupportedRagFile);
+    const skipped = incoming.filter((f) => !isSupportedRagFile(f));
+    if (skipped.length) {
+      setDropError(
+        `Skipped unsupported file(s): ${skipped.map((f) => f.name).join(", ")}. Supported: PDF, DOCX, PPTX, MD, TXT, code, CSV, Excel.`
+      );
     }
-    await onUploadFile(file);
+    if (!valid.length) return;
+    if (onUploadFiles) await onUploadFiles(valid);
+    else if (onUploadFile) {
+      for (const f of valid) await onUploadFile(f);
+    }
   };
 
   const handleFileChange = async (e) => {
-    const file = e.target.files?.[0];
+    const picked = e.target.files;
+    const list = picked ? Array.from(picked) : [];
     e.target.value = "";
-    if (!file || uploading || sending) return;
-    await handleFilePicked(file);
+    if (!list.length || sending) return;
+    await handleFilesPicked(list);
   };
 
   const handleKeyDown = (e) => {
@@ -372,9 +521,8 @@ export default function ChatArea({
     e.preventDefault();
     dragDepthRef.current = 0;
     setIsDragging(false);
-    if (uploading || sending || loadingThread) return;
-    const file = e.dataTransfer?.files?.[0];
-    await handleFilePicked(file);
+    if (sending || loadingThread) return;
+    await handleFilesPicked(e.dataTransfer?.files);
   };
 
   const startEdit = (msg) => {
@@ -407,10 +555,10 @@ export default function ChatArea({
               <UploadIcon className="h-5 w-5" />
             </div>
             <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Drop your PDF to index for RAG
+              Drop files to index for Hybrid RAG
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Currently accepts PDF files (more formats arrive in Phase 3)
+              PDF, DOCX, PPTX, MD, TXT, code files, CSV &amp; Excel (multi-file supported)
             </p>
           </div>
         </div>
@@ -421,12 +569,41 @@ export default function ChatArea({
         <p className="truncate text-xs font-medium text-slate-600 dark:text-slate-300">
           {threadTitle || "New Chat"}
         </p>
-        <span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-          {memoryCount > 0
-            ? `Thread memory: ${memoryCount} msg${memoryCount === 1 ? "" : "s"}`
-            : "New thread"}
-        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onToggleIncognito && (
+            <button
+              type="button"
+              onClick={onToggleIncognito}
+              aria-pressed={incognito}
+              title={
+                incognito
+                  ? "Incognito ON: this chat neither reads nor saves Long-Term Memories"
+                  : "Enable Incognito (No Memory) for this chat"
+              }
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                incognito
+                  ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
+                  : "border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+              }`}
+            >
+              <EyeOffIcon className="h-3 w-3" />
+              <span>{incognito ? "Incognito" : "Memory"}</span>
+            </button>
+          )}
+          <span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+            {memoryCount > 0
+              ? `Thread memory: ${memoryCount} msg${memoryCount === 1 ? "" : "s"}`
+              : "New thread"}
+          </span>
+        </div>
       </div>
+
+      {incognito && (
+        <div className="flex items-center justify-center gap-1.5 border-b border-amber-200/80 bg-amber-50/70 px-4 py-1 text-[11px] font-medium text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+          <EyeOffIcon className="h-3 w-3" />
+          <span>Incognito (No Memory) mode — Long-Term Memories are neither read nor saved in this chat.</span>
+        </div>
+      )}
 
       {/* Messages */}
       <div
@@ -588,7 +765,11 @@ export default function ChatArea({
                           <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
                         ) : (
                           <>
-                            <MarkdownRenderer content={msg.content} />
+                            <MarkdownRenderer
+                              content={msg.content}
+                              ragSources={msg.rag_sources}
+                              onCitationClick={onCitationClick}
+                            />
                             {msg.isStreaming && (
                               <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-slate-400 align-middle" />
                             )}
@@ -612,20 +793,53 @@ export default function ChatArea({
                         </div>
                       )}
 
+                      {msg.memory_saved && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenMemory?.(msg.memory_saved.memory_id)}
+                          className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 cursor-pointer"
+                        >
+                          <SparklesIcon className="h-3 w-3" />
+                          <span>Saved memory: {msg.memory_saved.content.slice(0, 60)}</span>
+                        </button>
+                      )}
+
+                      <ForgetCandidatesCard
+                        candidates={msg.forget_candidates}
+                        onDeleteMemory={onDeleteMemory}
+                      />
+
+                      <MemoriesUsedPill
+                        memories={msg.memories_used}
+                        onOpenMemory={onOpenMemory}
+                      />
+
                       {msg.rag_sources?.length > 0 && (
-                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-200/70 pt-2">
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-200/70 pt-2 dark:border-slate-800">
                           <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                             Sources:
                           </span>
-                          {msg.rag_sources.map((src) => (
-                            <span
-                              key={`${src.file_id}-${src.page ?? "all"}`}
-                              className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600"
-                            >
-                              {src.filename}
-                              {src.page ? `, p. ${src.page}` : ""}
-                            </span>
-                          ))}
+                          {msg.rag_sources.map((src, sIdx) => {
+                            const label =
+                              src.line_start != null && src.line_end != null
+                                ? `${src.filename}, lines ${src.line_start}-${src.line_end}`
+                                : `${src.filename}${src.page ? `, p. ${src.page}` : ""}`;
+                            return (
+                              <button
+                                key={`${src.file_id}-${src.page ?? "all"}-${src.line_start ?? sIdx}`}
+                                type="button"
+                                onClick={() => onCitationClick?.(src)}
+                                title={
+                                  src.rrf_score != null
+                                    ? `RRF: ${src.rrf_score} · matched by ${(src.matched_by || []).join("+") || "vector"}`
+                                    : "Click to view cited source"
+                                }
+                                className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-sky-700 transition hover:border-sky-300 hover:bg-sky-50 dark:border-slate-700 dark:bg-slate-900 dark:text-sky-300 dark:hover:border-sky-500/40 dark:hover:bg-sky-500/15 cursor-pointer"
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
 
@@ -693,6 +907,72 @@ export default function ChatArea({
           </div>
         )}
 
+        {uploadQueue.length > 0 && (
+          <div className="mx-auto mb-2 max-w-3xl space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 dark:border-slate-700 dark:bg-slate-800/60">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              <span>Upload queue ({uploadQueue.length})</span>
+              {onClearUploadQueue && (
+                <button
+                  type="button"
+                  onClick={onClearUploadQueue}
+                  className="text-[10px] font-medium text-slate-500 hover:underline cursor-pointer"
+                >
+                  Clear finished
+                </button>
+              )}
+            </div>
+            {uploadQueue.map((item) => (
+              <div key={item.id} className="space-y-1 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                    {item.name}
+                    <span className="ml-1.5 font-normal text-slate-400">
+                      {formatFileSize(item.size)}
+                    </span>
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span
+                      className={`font-semibold ${
+                        item.status === "error"
+                          ? "text-rose-600 dark:text-rose-400"
+                          : item.status === "done" || item.status === "reused"
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-sky-700 dark:text-sky-300"
+                      }`}
+                    >
+                      {item.status === "queued" && "Queued"}
+                      {item.status === "uploading" && `Uploading ${item.progress}%`}
+                      {item.status === "indexing" && "Indexing..."}
+                      {item.status === "done" && `Indexed (${item.chunks || 0})`}
+                      {item.status === "reused" && "Duplicate reused"}
+                      {item.status === "error" && (item.error || "Failed")}
+                    </span>
+                    {item.status === "error" && onRetryUpload && (
+                      <button
+                        type="button"
+                        onClick={() => onRetryUpload(item.id)}
+                        className="rounded border border-rose-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {(item.status === "uploading" || item.status === "indexing") && (
+                  <div className="h-1 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        item.status === "indexing" ? "w-full animate-pulse bg-sky-500" : "bg-slate-900 dark:bg-slate-100"
+                      }`}
+                      style={item.status === "uploading" ? { width: `${item.progress}%` } : undefined}
+                    />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         <AttachedFiles
           files={attachedFiles}
           disabled={sending || uploading || loadingThread}
@@ -705,20 +985,21 @@ export default function ChatArea({
             <input
               ref={fileInputRef}
               type="file"
+              multiple
               onChange={handleFileChange}
-              accept=".pdf,application/pdf"
+              accept={RAG_ACCEPT_ATTR}
               className="hidden"
             />
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={sending || loadingThread || uploading}
-              title="Upload or drag & drop a PDF"
-              aria-label="Upload PDF"
+              disabled={sending || loadingThread}
+              title="Upload PDF, DOCX, PPTX, MD, TXT, code, CSV, or Excel files"
+              aria-label="Upload files"
               className="inline-flex h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
             >
               <UploadIcon />
-              <span className="hidden sm:inline">{uploading ? "Indexing..." : "PDF"}</span>
+              <span className="hidden sm:inline">{uploading ? "Indexing..." : "Upload"}</span>
             </button>
 
             <textarea
@@ -729,8 +1010,8 @@ export default function ChatArea({
               onKeyDown={handleKeyDown}
               placeholder={
                 uploading
-                  ? "Uploading & indexing PDF for RAG..."
-                  : "Message ChatGun, drop a PDF, or ask about local MongoDB..."
+                  ? "Uploading & indexing file(s) for Hybrid RAG..."
+                  : "Message ChatGun, drop docs/code/CSV, or ask about MongoDB..."
               }
               disabled={sending || loadingThread || uploading}
               className="max-h-[200px] min-h-[44px] flex-1 resize-none overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-slate-500 dark:focus:bg-slate-800"
@@ -757,7 +1038,7 @@ export default function ChatArea({
             )}
           </div>
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400 dark:text-slate-500">
-            <span>Enter to send · Shift+Enter for new line · Drag &amp; drop PDF anywhere in chat</span>
+            <span>Enter to send · Shift+Enter for new line · Drag &amp; drop docs, code, CSV or Excel</span>
             {onToggleDryRun && (
               <button
                 type="button"

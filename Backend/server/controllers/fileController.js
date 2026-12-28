@@ -3,24 +3,43 @@ import { getFileStreamResponse } from "../services/storage.js";
 import { formatFileRecord } from "../utils/helpers.js";
 import { HttpError } from "../utils/httpError.js";
 
-const INLINE = new Set(["pdf", "jpg", "jpeg", "png", "webp", "mp4", "webm", "mp3", "wav", "ogg", "m4a"]);
+const INLINE = new Set([
+  "pdf", "jpg", "jpeg", "png", "webp", "mp4", "webm", "mp3", "wav", "ogg", "m4a",
+  "txt", "md", "markdown", "csv", "tsv", "json",
+]);
 
 export async function listLibrary(req, res) {
   const docs = await files.listFiles(req.userId);
   res.json({ success: true, total_files: docs.length, files: docs.map(formatFileRecord) });
 }
 
-// Upload a PDF; with thread_id it is also attached to that chat
+// Upload any supported RAG file; with thread_id it is also attached to that chat
 export async function uploadFile(req, res) {
-  const { file, reused } = await files.addPdf(req.userId, req.file);
+  const { file, reused, duplicate_of } = await files.addUploadedFile(req.userId, req.file);
   const threadId = req.body?.thread_id;
   const attached = threadId ? await files.attachFiles(req.userId, threadId, [file.fileId]) : [];
   res.status(reused ? 200 : 201).json({
     success: true,
     reused,
+    duplicate_of,
     file: formatFileRecord(file),
     attached: attached.map(formatFileRecord),
   });
+}
+
+export async function listChunks(req, res) {
+  const result = await files.getFileChunks(req.userId, req.params.id, Number(req.query.limit) || 200);
+  res.json({ success: true, ...result });
+}
+
+export async function reindex(req, res) {
+  const { file, indexed } = await files.reindexFile(req.userId, req.params.id);
+  res.json({ success: true, file: formatFileRecord(file), indexed });
+}
+
+export async function queryTables(req, res) {
+  const result = await files.queryRagTables(req.userId, req.body || {});
+  res.json({ success: true, ...result });
 }
 
 async function send(req, res, disposition) {

@@ -7,18 +7,22 @@ import DbProfileSwitcher from "../components/DbProfileSwitcher.jsx";
 import DevFlowPanel from "../components/DevFlowPanel.jsx";
 import FilePreviewModal from "../components/FilePreviewModal.jsx";
 import FilesPanel from "../components/FilesPanel.jsx";
-import { CommandIcon, PlusIcon, ShieldIcon, SidebarIcon } from "../components/Icons.jsx";
+import { BrainIcon, CloseIcon, ColumnsIcon, CommandIcon, PlusIcon, ShieldIcon, SidebarIcon } from "../components/Icons.jsx";
 import LibraryPicker from "../components/LibraryPicker.jsx";
+import PdfCitationViewer from "../components/PdfCitationViewer.jsx";
 import ThreadsSidebar from "../components/ThreadsSidebar.jsx";
 import StatusBadge from "../components/ui/StatusBadge.jsx";
 import { ApprovalsView, SettingsView, UpcomingView } from "../components/WorkspaceViews.jsx";
+import MemoryPage from "./MemoryPage.jsx";
 import { useChatFiles } from "../hooks/useChatFiles.js";
 import { useTheme } from "../hooks/useTheme.js";
 import { useToast } from "../hooks/useToast.js";
 import {
   approveDbWrite,
   checkHealth,
+  createMemory,
   deleteGeneratedFile,
+  deleteMemory,
   deleteThread,
   fetchAuthConfig,
   fetchCurrentUser,
@@ -30,10 +34,12 @@ import {
   getErrorMessage,
   logoutAccount,
   onAuthExpired,
+  reindexFile,
   rejectDbWrite,
   renameThread,
   rollbackDbWrite,
   setThreadDbProfile,
+  setThreadIncognito,
   streamChatMessage,
   uploadFileForRag,
 } from "../utils/axios.jsx";
@@ -70,6 +76,9 @@ function mapMessage(m) {
     download_url: m.download_url,
     rag_sources: m.rag_sources || [],
     pending_approvals: m.pending_approvals || [],
+    memories_used: m.memories_used || [],
+    memory_saved: m.memory_saved || null,
+    forget_candidates: m.forget_candidates || [],
   };
 }
 
@@ -105,6 +114,7 @@ export default function Home() {
   const [loadingThread, setLoadingThread] = useState(false);
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadQueue, setUploadQueue] = useState([]);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const chatFiles = useChatFiles(activeThreadId);
   const rememberFiles = chatFiles.remember;
@@ -120,9 +130,12 @@ export default function Home() {
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
   const [dbProfiles, setDbProfiles] = useState([]);
   const [activeDbProfileId, setActiveDbProfileId] = useState("local");
+  const [activeThreadIncognito, setActiveThreadIncognito] = useState(false);
+  const [focusMemoryId, setFocusMemoryId] = useState(null);
   const [dryRun, setDryRun] = useState(false);
   const [backendOnline, setBackendOnline] = useState(null);
   const [previewFile, setPreviewFile] = useState(null);
+  const [splitCitation, setSplitCitation] = useState(null);
   const [mobileTab, setMobileTab] = useState("chat");
   const [showThreadsDesktop, setShowThreadsDesktop] = useState(true);
   const [showFilesDesktop, setShowFilesDesktop] = useState(true);
@@ -217,6 +230,7 @@ export default function Home() {
         setMessages(mapped);
         setActiveThreadTitle(data.thread?.title || "Chat");
         setActiveDbProfileId(data.thread?.db_profile_id || "local");
+        setActiveThreadIncognito(Boolean(data.thread?.incognito));
         setMemoryCount(data.memory_message_count ?? (data.messages?.length || 0));
         setMemoryStats(data.memory || null);
         rememberFiles(threadId, data.files || []);
@@ -360,6 +374,7 @@ export default function Home() {
     setMemoryStats(null);
     setMessages([]);
     setActiveDbProfileId("local");
+    setActiveThreadIncognito(false);
     setActiveView("chats");
     setMobileTab("chat");
   }, [sending]);
@@ -447,6 +462,7 @@ export default function Home() {
       calculation: "Calculating...",
       rag: "Searching uploaded files...",
       database: "Querying local MongoDB...",
+      memory: "Updating Long-Term Memory...",
       chat: "Writing response...",
       unknown: "Thinking...",
     };
@@ -456,6 +472,7 @@ export default function Home() {
         signal: controller.signal,
         dbProfileId: activeDbProfileId,
         dryRun,
+        incognito: activeThreadIncognito,
         onStatus: ({ intent }) => {
           setMessages((prev) =>
             prev.map((m) =>
@@ -533,6 +550,20 @@ export default function Home() {
           refreshPendingCount();
           toast("MongoDB write queued for HITL approval.", { tone: "warning" });
         }
+        if (data.memory_saved?.memory_id) {
+          const savedId = data.memory_saved.memory_id;
+          toast("Saved pinned memory.", {
+            tone: "success",
+            duration: 5000,
+            action: {
+              label: "View",
+              onClick: () => {
+                setFocusMemoryId(savedId);
+                setActiveView("memory");
+              },
+            },
+          });
+        }
         if (data.file_id) {
           await loadFiles();
           toast(`Created ${data.display_name || data.file_name || "file"}.`, { tone: "success" });
@@ -596,38 +627,112 @@ export default function Home() {
     await handleSend(newText.trim());
   };
 
-  const handleUploadFile = async (file) => {
+  const runSingleQueueUpload = useCallback(
+    async (item) => {
+      setUploadQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id ? { ...q, status: "uploading", progress: 0, error: "" } : q
+        )
+      );
+      try {
+        const res = await uploadFileForRag(item.file, activeThreadId, {
+          onProgress: (pct) => {
+            setUploadQueue((prev) =>
+              prev.map((q) =>
+                q.id === item.id
+                  ? { ...q, status: pct >= 99 ? "indexing" : "uploading", progress: pct }
+                  : q
+              )
+            );
+          },
+        });
+        chatFiles.remember(activeThreadId, res.attached || []);
+        upsertThreadLocally({ threadId: activeThreadId, title: activeThreadTitle });
+        setUploadQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id
+              ? {
+                  ...q,
+                  status: res.reused ? "reused" : "done",
+                  progress: 100,
+                  chunks: res.file?.rag_chunks || 0,
+                }
+              : q
+          )
+        );
+        toast(
+          res.reused
+            ? `${item.name} reused from library (duplicate content).`
+            : res.file?.rag_tables?.length
+              ? `Registered ${item.name} into DuckDB (${res.file.rag_tables.length} table(s)).`
+              : `Indexed ${item.name} (${res.file?.rag_chunks || 0} chunks).`,
+          { tone: "success" }
+        );
+      } catch (err) {
+        const errMsg = getErrorMessage(err, "Upload failed.");
+        setUploadQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id ? { ...q, status: "error", error: errMsg } : q
+          )
+        );
+        toast(`${item.name}: ${errMsg}`, { tone: "error" });
+      }
+    },
+    [activeThreadId, activeThreadTitle, chatFiles, toast, upsertThreadLocally]
+  );
+
+  const handleUploadFiles = async (fileList) => {
+    const items = Array.from(fileList || []).map((file) => ({
+      id: createId(),
+      file,
+      name: file.name,
+      size: file.size,
+      status: "queued",
+      progress: 0,
+      chunks: 0,
+      error: "",
+    }));
+    if (!items.length) return;
+    setUploadQueue((prev) => [...prev, ...items]);
     setUploading(true);
     try {
-      const res = await uploadFileForRag(file, activeThreadId);
-      chatFiles.remember(activeThreadId, res.attached || []);
-      upsertThreadLocally({
-        threadId: activeThreadId,
-        title: activeThreadTitle,
-      });
+      for (const item of items) {
+        await runSingleQueueUpload(item);
+      }
       await loadFiles();
-      toast(
-        res.reused
-          ? `${file.name} attached from your library.`
-          : `Indexed ${file.name} for RAG.`,
-        { tone: "success" }
-      );
-    } catch (err) {
-      const errMsg = getErrorMessage(err, "Failed to upload file.");
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: createId(),
-          role: "assistant",
-          content: `Upload error: ${errMsg}`,
-          isError: true,
-        },
-      ]);
-      toast(errMsg, { tone: "error" });
     } finally {
       setUploading(false);
     }
   };
+
+  const handleRetryUpload = async (itemId) => {
+    const target = uploadQueue.find((q) => q.id === itemId);
+    if (!target) return;
+    setUploading(true);
+    try {
+      await runSingleQueueUpload(target);
+      await loadFiles();
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleClearUploadQueue = () => {
+    setUploadQueue((prev) =>
+      prev.filter((q) => q.status === "queued" || q.status === "uploading" || q.status === "indexing")
+    );
+  };
+
+  const handleReindexFile = async (fileId) => {
+    const res = await reindexFile(fileId);
+    await loadFiles();
+    toast(
+      `Re-indexed ${res.file?.display_name || res.file?.filename} (${res.indexed?.chunks || 0} chunks).`,
+      { tone: "success" }
+    );
+  };
+
+  const handleUploadFile = async (file) => handleUploadFiles([file]);
 
   const handleAttach = async (fileIds) => {
     await chatFiles.attach(fileIds);
@@ -713,6 +818,90 @@ export default function Home() {
     [patchApprovalInMessages, refreshPendingCount, toast]
   );
 
+  const handleOpenMemory = useCallback((memoryId) => {
+    setFocusMemoryId(memoryId || null);
+    setActiveView("memory");
+  }, []);
+
+  const handleCitationClick = useCallback((src) => {
+    if (!src?.file_id) return;
+    const match = files.find((f) => f.file_id === src.file_id);
+    const filename = src.filename || match?.filename || "document.pdf";
+    const inferredType =
+      src.file_type ||
+      match?.file_type ||
+      (filename.toLowerCase().endsWith(".pdf") ? "pdf" : "txt");
+    setPreviewFile({
+      ...(match || {}),
+      file_id: src.file_id,
+      filename,
+      display_name: match?.display_name || filename,
+      file_type: inferredType,
+      page: src.page || 1,
+      excerpt: src.excerpt || "",
+      char_start: src.char_start ?? null,
+      char_end: src.char_end ?? null,
+      line_start: src.line_start ?? null,
+      line_end: src.line_end ?? null,
+    });
+  }, [files]);
+
+  const handlePinSplitView = useCallback((fileObj) => {
+    setPreviewFile(null);
+    setSplitCitation(fileObj);
+    setShowFilesDesktop(false);
+  }, []);
+
+  const handleToggleIncognito = useCallback(async () => {
+    const next = !activeThreadIncognito;
+    setActiveThreadIncognito(next);
+    if (messages.length > 0) {
+      try {
+        await setThreadIncognito(activeThreadId, next);
+      } catch (err) {
+        setActiveThreadIncognito(!next);
+        toast(getErrorMessage(err, "Could not update Incognito mode."), { tone: "error" });
+        return;
+      }
+    }
+    toast(
+      next
+        ? "Incognito ON — Long-Term Memory disabled for this chat."
+        : "Memory ON for this chat.",
+      { tone: "info" }
+    );
+  }, [activeThreadId, activeThreadIncognito, messages.length, toast]);
+
+  const handleDeleteMemoryFromChat = useCallback(
+    async (mem) => {
+      await deleteMemory(mem.memory_id);
+      toast("Memory deleted.", {
+        tone: "info",
+        duration: 6000,
+        action: {
+          label: "Undo",
+          onClick: async () => {
+            try {
+              await createMemory({
+                content: mem.content,
+                type: mem.type,
+                scope: mem.scope,
+                sensitivity: mem.sensitivity,
+                tags: mem.tags || [],
+                pinned: Boolean(mem.pinned),
+                confidence: mem.confidence ?? 0.8,
+              });
+              toast("Memory restored.", { tone: "success" });
+            } catch (err) {
+              toast(getErrorMessage(err, "Could not restore memory."), { tone: "error" });
+            }
+          },
+        },
+      });
+    },
+    [toast]
+  );
+
   const handleRollbackDbWrite = useCallback(
     async (approvalId) => {
       const res = await rollbackDbWrite(approvalId);
@@ -749,9 +938,16 @@ export default function Home() {
       },
       {
         id: "view-memory",
-        label: "Go to Memory Manager (Phase 3)",
+        label: "Go to Memory Manager",
         group: "Navigation",
         action: () => setActiveView("memory"),
+      },
+      {
+        id: "toggle-incognito",
+        label: activeThreadIncognito ? "Disable Incognito (Memory ON)" : "Enable Incognito (No Memory)",
+        group: "Memory",
+        keywords: "private incognito ltm",
+        action: handleToggleIncognito,
       },
       {
         id: "view-playbooks",
@@ -810,7 +1006,7 @@ export default function Home() {
       })),
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [handleNewChat, pendingApprovalsCount, showFilesDesktop, setTheme, threads]
+    [handleNewChat, pendingApprovalsCount, showFilesDesktop, setTheme, threads, activeThreadIncognito, handleToggleIncognito]
   );
 
   const statusVariant =
@@ -908,6 +1104,15 @@ export default function Home() {
 
             <button
               type="button"
+              onClick={() => setActiveView("memory")}
+              aria-label="Open memory manager"
+              className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 md:hidden cursor-pointer"
+            >
+              <BrainIcon className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveView("approvals")}
               aria-label="Open approvals inbox"
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 md:hidden cursor-pointer"
@@ -947,7 +1152,13 @@ export default function Home() {
             {activeView === "chats" && (
               <button
                 type="button"
-                onClick={() => setShowFilesDesktop((prev) => !prev)}
+                onClick={() => {
+                  setShowFilesDesktop((prev) => {
+                    const next = !prev;
+                    if (next) setSplitCitation(null);
+                    return next;
+                  });
+                }}
                 className="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 lg:inline-flex cursor-pointer"
               >
                 {showFilesDesktop ? "Hide Files" : `Files (${files.length})`}
@@ -994,6 +1205,10 @@ export default function Home() {
                   onRegenerate={handleRegenerate}
                   onEditResend={handleEditResend}
                   onUploadFile={handleUploadFile}
+                  onUploadFiles={handleUploadFiles}
+                  uploadQueue={uploadQueue}
+                  onRetryUpload={handleRetryUpload}
+                  onClearUploadQueue={handleClearUploadQueue}
                   attachedFiles={chatFiles.attached}
                   onDetachFile={chatFiles.detach}
                   onOpenLibrary={() => setLibraryOpen(true)}
@@ -1003,8 +1218,62 @@ export default function Home() {
                   onRollbackDbWrite={handleRollbackDbWrite}
                   dryRun={dryRun}
                   onToggleDryRun={() => setDryRun((prev) => !prev)}
+                  incognito={activeThreadIncognito}
+                  onToggleIncognito={handleToggleIncognito}
+                  onOpenMemory={handleOpenMemory}
+                  onDeleteMemory={handleDeleteMemoryFromChat}
+                  onCitationClick={handleCitationClick}
                 />
               </section>
+
+              {splitCitation && (
+                <section className="hidden w-[44%] min-w-[360px] max-w-2xl shrink-0 flex-col border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:flex">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-800">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <ColumnsIcon className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                      <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        {splitCitation.display_name || splitCitation.filename}
+                      </span>
+                      {splitCitation.page && (
+                        <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                          p. {splitCitation.page}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreviewFile(splitCitation);
+                          setSplitCitation(null);
+                        }}
+                        className="rounded-md border border-slate-200 px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Expand
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSplitCitation(null)}
+                        aria-label="Close split PDF viewer"
+                        className="rounded-md p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <CloseIcon className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="min-h-0 flex-1">
+                    <PdfCitationViewer
+                      key={`split-${splitCitation.file_id}-${splitCitation.page || 1}-${splitCitation.char_start ?? ""}`}
+                      fileId={splitCitation.file_id}
+                      initialPage={splitCitation.page || 1}
+                      highlightText={splitCitation.excerpt || ""}
+                      charStart={splitCitation.char_start}
+                      charEnd={splitCitation.char_end}
+                      compact
+                    />
+                  </div>
+                </section>
+              )}
 
               <section
                 className={`w-full shrink-0 border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:w-88 xl:w-96 ${
@@ -1020,6 +1289,7 @@ export default function Home() {
                   onRefresh={loadFiles}
                   onPreview={setPreviewFile}
                   onDelete={handleDeleteFile}
+                  onReindex={handleReindexFile}
                 />
               </section>
             </>
@@ -1030,6 +1300,14 @@ export default function Home() {
                 onReject={handleRejectDbWrite}
                 onRollback={handleRollbackDbWrite}
                 onCountChange={setPendingApprovalsCount}
+              />
+            </section>
+          ) : activeView === "memory" ? (
+            <section className="min-w-0 flex-1">
+              <MemoryPage
+                dbProfiles={dbProfiles}
+                focusMemoryId={focusMemoryId}
+                onClearFocus={() => setFocusMemoryId(null)}
               />
             </section>
           ) : activeView === "settings" ? (
@@ -1066,7 +1344,11 @@ export default function Home() {
         )}
       </div>
 
-      <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />
+      <FilePreviewModal
+        file={previewFile}
+        onClose={() => setPreviewFile(null)}
+        onPinSplitView={handlePinSplitView}
+      />
 
       {libraryOpen && (
         <LibraryPicker

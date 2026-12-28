@@ -1,5 +1,5 @@
 import "highlight.js/styles/github-dark.css";
-import { cloneElement, isValidElement, useRef, useState } from "react";
+import { cloneElement, isValidElement, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
@@ -248,15 +248,80 @@ const MARKDOWN_COMPONENTS = {
   ),
 };
 
-export default function MarkdownRenderer({ content }) {
+function linkifyCitations(raw, ragSources) {
+  if (!raw || !ragSources?.length) return raw || "";
+  // Avoid rewriting inside fenced code blocks
+  const segments = raw.split(/(```[\s\S]*?```)/g);
+  const findIndex = (name, pageNum, lineStart) => {
+    const cleanName = name.trim().toLowerCase();
+    return ragSources.findIndex((s) => {
+      const fn = String(s.filename || s.name || "").trim().toLowerCase();
+      if (!fn || (fn !== cleanName && !fn.endsWith(cleanName) && !cleanName.endsWith(fn))) {
+        return false;
+      }
+      if (lineStart != null && s.line_start != null) {
+        return Number(s.line_start) === Number(lineStart);
+      }
+      if (pageNum != null && s.page != null) {
+        return Number(s.page) === Number(pageNum);
+      }
+      return true;
+    });
+  };
+  const citeRe = /\(([^()\n,]+?),\s*(?:p\.|page|slide|lines?)\s*(\d+)(?:\s*-\s*\d+)?\)/gi;
+  return segments
+    .map((seg, i) => {
+      if (i % 2 === 1) return seg;
+      return seg.replace(citeRe, (full, fname, num) => {
+        const isLine = /lines?/i.test(full);
+        const idx = findIndex(fname, isLine ? null : Number(num), isLine ? Number(num) : null);
+        if (idx === -1) return full;
+        return `[${full}](#chatgun-cite-${idx})`;
+      });
+    })
+    .join("");
+}
+
+export default function MarkdownRenderer({ content, ragSources = [], onCitationClick }) {
+  const processed = useMemo(
+    () => (onCitationClick && ragSources?.length ? linkifyCitations(content, ragSources) : content || ""),
+    [content, ragSources, onCitationClick]
+  );
+
+  const components = useMemo(() => {
+    if (!onCitationClick || !ragSources?.length) return MARKDOWN_COMPONENTS;
+    return {
+      ...MARKDOWN_COMPONENTS,
+      a: ({ href, children }) => {
+        if (href && href.startsWith("#chatgun-cite-")) {
+          const idx = Number.parseInt(href.slice("#chatgun-cite-".length), 10);
+          const src = ragSources[idx];
+          if (src) {
+            return (
+              <button
+                type="button"
+                onClick={() => onCitationClick(src)}
+                title={`Jump to ${src.filename}${src.page ? `, p. ${src.page}` : ""}`}
+                className="mx-0.5 inline-flex items-center rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-800 transition hover:border-sky-300 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-300 dark:hover:bg-sky-500/25 cursor-pointer"
+              >
+                {children}
+              </button>
+            );
+          }
+        }
+        return MARKDOWN_COMPONENTS.a({ href, children });
+      },
+    };
+  }, [ragSources, onCitationClick]);
+
   return (
     <div className="text-sm text-slate-800 dark:text-slate-200">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true }]]}
-        components={MARKDOWN_COMPONENTS}
+        components={components}
       >
-        {content || ""}
+        {processed}
       </ReactMarkdown>
     </div>
   );
