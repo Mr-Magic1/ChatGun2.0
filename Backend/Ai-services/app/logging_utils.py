@@ -99,3 +99,7 @@ def set_log_context(*, request_id: str | None = None, thread_id: str | None = No
 def reset_log_context(tokens) -> None:
     for var, token in reversed(tokens):
         var.reset(token)
+
+
+def get_request_id() -> str:
+    return _request_id.get() or ""

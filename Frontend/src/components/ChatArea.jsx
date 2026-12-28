@@ -263,6 +263,9 @@ export default function ChatArea({
   onOpenLibrary,
   onApproveDbWrite,
   onRejectDbWrite,
+  onRollbackDbWrite,
+  dryRun = false,
+  onToggleDryRun,
 }) {
   const [input, setInput] = useState("");
   const [editingMsgId, setEditingMsgId] = useState(null);
@@ -603,6 +606,7 @@ export default function ChatArea({
                               approval={approval}
                               onApprove={onApproveDbWrite}
                               onReject={onRejectDbWrite}
+                              onRollback={onRollbackDbWrite}
                             />
                           ))}
                         </div>
@@ -752,9 +756,23 @@ export default function ChatArea({
               </button>
             )}
           </div>
-          <p className="mt-1.5 text-center text-[10px] text-slate-400 dark:text-slate-500">
-            Enter to send · Shift+Enter for new line · Drag &amp; drop PDF anywhere in chat
-          </p>
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400 dark:text-slate-500">
+            <span>Enter to send · Shift+Enter for new line · Drag &amp; drop PDF anywhere in chat</span>
+            {onToggleDryRun && (
+              <button
+                type="button"
+                onClick={onToggleDryRun}
+                aria-pressed={dryRun}
+                className={`rounded-full border px-2 py-0.5 font-semibold transition cursor-pointer ${
+                  dryRun
+                    ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
+                    : "border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
+                }`}
+              >
+                {dryRun ? "Dry-Run: ON (simulate only)" : "Dry-Run: OFF"}
+              </button>
+            )}
+          </div>
         </form>
       </div>
     </div>

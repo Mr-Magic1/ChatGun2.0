@@ -3,6 +3,7 @@ import AppNavRail from "../components/AppNavRail.jsx";
 import AuthModal from "../components/AuthModal.jsx";
 import ChatArea from "../components/ChatArea.jsx";
 import CommandPalette from "../components/CommandPalette.jsx";
+import DbProfileSwitcher from "../components/DbProfileSwitcher.jsx";
 import DevFlowPanel from "../components/DevFlowPanel.jsx";
 import FilePreviewModal from "../components/FilePreviewModal.jsx";
 import FilesPanel from "../components/FilesPanel.jsx";
@@ -22,6 +23,7 @@ import {
   fetchAuthConfig,
   fetchCurrentUser,
   fetchDbApprovals,
+  fetchDbProfiles,
   fetchGeneratedFiles,
   fetchThreadHistory,
   fetchThreads,
@@ -30,6 +32,8 @@ import {
   onAuthExpired,
   rejectDbWrite,
   renameThread,
+  rollbackDbWrite,
+  setThreadDbProfile,
   streamChatMessage,
   uploadFileForRag,
 } from "../utils/axios.jsx";
@@ -114,6 +118,9 @@ export default function Home() {
   const [filesError, setFilesError] = useState("");
 
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+  const [dbProfiles, setDbProfiles] = useState([]);
+  const [activeDbProfileId, setActiveDbProfileId] = useState("local");
+  const [dryRun, setDryRun] = useState(false);
   const [backendOnline, setBackendOnline] = useState(null);
   const [previewFile, setPreviewFile] = useState(null);
   const [mobileTab, setMobileTab] = useState("chat");
@@ -128,6 +135,14 @@ export default function Home() {
       setPendingApprovalsCount((res.approvals || []).length);
     } catch {
       // ignore background count error
+    }
+  }, []);
+
+  const refreshDbProfiles = useCallback(async () => {
+    try {
+      setDbProfiles(await fetchDbProfiles());
+    } catch {
+      // keep existing profiles if fetch fails
     }
   }, []);
 
@@ -201,6 +216,7 @@ export default function Home() {
         const mapped = (data.messages || []).map(mapMessage);
         setMessages(mapped);
         setActiveThreadTitle(data.thread?.title || "Chat");
+        setActiveDbProfileId(data.thread?.db_profile_id || "local");
         setMemoryCount(data.memory_message_count ?? (data.messages?.length || 0));
         setMemoryStats(data.memory || null);
         rememberFiles(threadId, data.files || []);
@@ -290,6 +306,10 @@ export default function Home() {
       .then((res) => !cancelled && setPendingApprovalsCount((res.approvals || []).length))
       .catch(() => {});
 
+    fetchDbProfiles()
+      .then((list) => !cancelled && setDbProfiles(list))
+      .catch(() => {});
+
     fetchGeneratedFiles()
       .then((list) => {
         if (!cancelled) {
@@ -339,6 +359,7 @@ export default function Home() {
     setMemoryCount(0);
     setMemoryStats(null);
     setMessages([]);
+    setActiveDbProfileId("local");
     setActiveView("chats");
     setMobileTab("chat");
   }, [sending]);
@@ -383,6 +404,21 @@ export default function Home() {
     setMobileTab("chat");
   };
 
+  const handleSelectDbProfile = useCallback(
+    async (profileId) => {
+      setActiveDbProfileId(profileId);
+      if (messages.length > 0) {
+        try {
+          await setThreadDbProfile(activeThreadId, profileId);
+        } catch (err) {
+          toast(getErrorMessage(err, "Could not bind DB profile to chat."), { tone: "error" });
+        }
+      }
+      toast(`Active database profile: ${profileId}`, { tone: "info" });
+    },
+    [activeThreadId, messages.length, toast]
+  );
+
   const handleStop = useCallback(() => {
     streamAbortRef.current?.abort();
   }, []);
@@ -418,6 +454,8 @@ export default function Home() {
     try {
       const data = await streamChatMessage(text, activeThreadId, {
         signal: controller.signal,
+        dbProfileId: activeDbProfileId,
+        dryRun,
         onStatus: ({ intent }) => {
           setMessages((prev) =>
             prev.map((m) =>
@@ -650,6 +688,7 @@ export default function Home() {
         status: res.status || "executed",
         decided_by: "ui:demo-user",
         decision_note: note || "",
+        has_snapshot: Boolean(res.has_snapshot),
         result: res.result ?? res,
       });
       refreshPendingCount();
@@ -672,6 +711,19 @@ export default function Home() {
       return res;
     },
     [patchApprovalInMessages, refreshPendingCount, toast]
+  );
+
+  const handleRollbackDbWrite = useCallback(
+    async (approvalId) => {
+      const res = await rollbackDbWrite(approvalId);
+      patchApprovalInMessages(approvalId, {
+        rolled_back_at: new Date().toISOString(),
+        result: res.result ?? res,
+      });
+      toast("Rolled back write from pre-mutation snapshot.", { tone: "success" });
+      return res;
+    },
+    [patchApprovalInMessages, toast]
   );
 
   const commands = useMemo(
@@ -818,6 +870,17 @@ export default function Home() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {activeView === "chats" && (
+              <DbProfileSwitcher
+                profiles={dbProfiles}
+                activeProfileId={activeDbProfileId}
+                authUser={authUser}
+                onSelectProfile={handleSelectDbProfile}
+                onProfilesChanged={refreshDbProfiles}
+                toast={toast}
+              />
+            )}
+
             {/* Mobile view tabs */}
             <div className="flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800 lg:hidden">
               {[
@@ -937,6 +1000,9 @@ export default function Home() {
                   onPreviewFile={setPreviewFile}
                   onApproveDbWrite={handleApproveDbWrite}
                   onRejectDbWrite={handleRejectDbWrite}
+                  onRollbackDbWrite={handleRollbackDbWrite}
+                  dryRun={dryRun}
+                  onToggleDryRun={() => setDryRun((prev) => !prev)}
                 />
               </section>
 
@@ -962,6 +1028,7 @@ export default function Home() {
               <ApprovalsView
                 onApprove={handleApproveDbWrite}
                 onReject={handleRejectDbWrite}
+                onRollback={handleRollbackDbWrite}
                 onCountChange={setPendingApprovalsCount}
               />
             </section>

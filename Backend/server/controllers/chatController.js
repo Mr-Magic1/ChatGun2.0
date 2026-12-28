@@ -1,6 +1,8 @@
 import ai from "../services/aiService.js";
 import { finishTurn, toIntent } from "../services/chatService.js";
+import { resolveProfileForInternal } from "../services/dbProfileService.js";
 import { listAttached } from "../services/fileService.js";
+import Thread from "../models/threadSchema.js";
 import { ensureThread } from "../services/threadService.js";
 import { HttpError } from "../utils/httpError.js";
 import { openSse, readSse, sendSse } from "../utils/sse.js";
@@ -13,6 +15,15 @@ export async function streamChat(req, res) {
     throw new HttpError(400, "message must be between 1 and 10000 characters");
   }
   const thread = await ensureThread(userId, req.body?.thread_id);
+  const requestedProfile = String(req.body?.db_profile_id || "").trim().toLowerCase();
+  const profileId = requestedProfile || thread.dbProfileId || "local";
+  if (requestedProfile && requestedProfile !== thread.dbProfileId) {
+    await Thread.updateOne(
+      { userId, threadId: thread.threadId },
+      { $set: { dbProfileId: profileId } }
+    );
+  }
+  const dbProfile = await resolveProfileForInternal(userId, profileId);
   const files = await listAttached(userId, thread.threadId);
 
   const upstream = await ai.post("/chat/stream",
@@ -21,6 +32,9 @@ export async function streamChat(req, res) {
       thread_id: thread.threadId,
       user_id: userId,
       files: files.map((f) => ({ id: f.fileId, name: f.filename })),
+      db_profile_id: profileId,
+      db_profile: dbProfile,
+      dry_run: Boolean(req.body?.dry_run),
     },
     { responseType: "stream" }
   );

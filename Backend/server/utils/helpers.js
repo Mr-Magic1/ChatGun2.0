@@ -26,6 +26,7 @@ export function formatThread(doc) {
   return {
     thread_id: doc.threadId,
     title: doc.title,
+    db_profile_id: doc.dbProfileId || "local",
     last_message: doc.lastMessage || "",
     last_intent: doc.lastIntent || null,
     message_count: doc.messageCount || 0,

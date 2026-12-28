@@ -9,23 +9,23 @@ from db import (
     get_client,
     get_db,
     get_default_db_name,
+    get_max_query_limit,
     parse_json_value,
     resolve_db_name,
     serialize_bson,
     validate_collection_name,
 )
 
-MAX_FIND_LIMIT = 200
-MAX_AGG_LIMIT = 200
 MAX_DISTINCT_VALUES = 200
 
 
-def list_databases() -> dict[str, Any]:
-    client = get_client()
+def list_databases(profile_id: str | None = None) -> dict[str, Any]:
+    client = get_client(profile_id)
     info = client.admin.command("listDatabases")
     return serialize_bson(
         {
-            "default_database": get_default_db_name(),
+            "profile_id": (profile_id or "local"),
+            "default_database": get_default_db_name(profile_id),
             "total_size_bytes": info.get("totalSize"),
             "databases": [
                 {
@@ -39,9 +39,12 @@ def list_databases() -> dict[str, Any]:
     )
 
 
-def list_collections(database: str | None = None) -> dict[str, Any]:
-    db_name = resolve_db_name(database)
-    db = get_db(db_name)
+def list_collections(
+    database: str | None = None,
+    profile_id: str | None = None,
+) -> dict[str, Any]:
+    db_name = resolve_db_name(database, profile_id)
+    db = get_db(db_name, profile_id)
     collections = []
     for info in db.list_collections():
         name = info["name"]
@@ -54,14 +57,18 @@ def list_collections(database: str | None = None) -> dict[str, Any]:
                 count = None
         collections.append({"name": name, "type": ctype, "estimated_count": count})
     collections.sort(key=lambda c: c["name"])
-    return {"database": db_name, "collections": collections}
+    return {"profile_id": (profile_id or "local"), "database": db_name, "collections": collections}
 
 
-def get_db_stats(database: str | None = None) -> dict[str, Any]:
-    db_name = resolve_db_name(database)
-    stats = get_db(db_name).command("dbStats")
+def get_db_stats(
+    database: str | None = None,
+    profile_id: str | None = None,
+) -> dict[str, Any]:
+    db_name = resolve_db_name(database, profile_id)
+    stats = get_db(db_name, profile_id).command("dbStats")
     return serialize_bson(
         {
+            "profile_id": (profile_id or "local"),
             "database": db_name,
             "collections": stats.get("collections"),
             "views": stats.get("views"),
@@ -78,10 +85,11 @@ def get_collection_schema(
     collection: str,
     database: str | None = None,
     sample_size: int = 50,
+    profile_id: str | None = None,
 ) -> dict[str, Any]:
-    db_name = resolve_db_name(database)
+    db_name = resolve_db_name(database, profile_id)
     coll_name = validate_collection_name(collection)
-    coll = get_db(db_name)[coll_name]
+    coll = get_db(db_name, profile_id)[coll_name]
     size = max(1, min(200, sample_size))
     docs = list(coll.find().limit(size))
 
@@ -122,6 +130,7 @@ def get_collection_schema(
     ]
     return serialize_bson(
         {
+            "profile_id": (profile_id or "local"),
             "database": db_name,
             "collection": coll_name,
             "estimated_total_documents": coll.estimated_document_count(),
@@ -131,11 +140,22 @@ def get_collection_schema(
     )
 
 
-def get_indexes(collection: str, database: str | None = None) -> dict[str, Any]:
-    db_name = resolve_db_name(database)
+def get_indexes(
+    collection: str,
+    database: str | None = None,
+    profile_id: str | None = None,
+) -> dict[str, Any]:
+    db_name = resolve_db_name(database, profile_id)
     coll_name = validate_collection_name(collection)
-    indexes = list(get_db(db_name)[coll_name].list_indexes())
-    return serialize_bson({"database": db_name, "collection": coll_name, "indexes": indexes})
+    indexes = list(get_db(db_name, profile_id)[coll_name].list_indexes())
+    return serialize_bson(
+        {
+            "profile_id": (profile_id or "local"),
+            "database": db_name,
+            "collection": coll_name,
+            "indexes": indexes,
+        }
+    )
 
 
 def find_documents(
@@ -146,8 +166,9 @@ def find_documents(
     limit: int = 20,
     skip: int = 0,
     database: str | None = None,
+    profile_id: str | None = None,
 ) -> dict[str, Any]:
-    db_name = resolve_db_name(database)
+    db_name = resolve_db_name(database, profile_id)
     coll_name = validate_collection_name(collection)
     query = parse_json_value(filter_json, expected=dict, default={}, label="filter_json")
     projection = (
@@ -163,41 +184,51 @@ def find_documents(
             for field, direction in raw_sort.items()
         ]
 
-    safe_limit = max(1, min(MAX_FIND_LIMIT, limit))
+    max_limit = get_max_query_limit(profile_id)
+    safe_limit = max(1, min(max_limit, limit))
     safe_skip = max(0, skip)
 
-    coll = get_db(db_name)[coll_name]
+    coll = get_db(db_name, profile_id)[coll_name]
     cursor = coll.find(query, projection)
     if sort_spec:
         cursor = cursor.sort(sort_spec)
     docs = list(cursor.skip(safe_skip).limit(safe_limit))
     total = coll.count_documents(query)
 
-    return serialize_bson(
-        {
-            "database": db_name,
-            "collection": coll_name,
-            "filter": query,
-            "skip": safe_skip,
-            "limit": safe_limit,
-            "returned_count": len(docs),
-            "total_matched": total,
-            "documents": docs,
-        }
+    from tools.guard import preflight_atlas_warning
+
+    warning = preflight_atlas_warning(
+        profile_id=profile_id, operation="find", query=query, estimated_docs=total
     )
+    payload: dict[str, Any] = {
+        "profile_id": (profile_id or "local"),
+        "database": db_name,
+        "collection": coll_name,
+        "filter": query,
+        "skip": safe_skip,
+        "limit": safe_limit,
+        "returned_count": len(docs),
+        "total_matched": total,
+        "documents": docs,
+    }
+    if warning:
+        payload["preflight_warning"] = warning
+    return serialize_bson(payload)
 
 
 def count_documents(
     collection: str,
     filter_json: str = "{}",
     database: str | None = None,
+    profile_id: str | None = None,
 ) -> dict[str, Any]:
-    db_name = resolve_db_name(database)
+    db_name = resolve_db_name(database, profile_id)
     coll_name = validate_collection_name(collection)
     query = parse_json_value(filter_json, expected=dict, default={}, label="filter_json")
-    count = get_db(db_name)[coll_name].count_documents(query)
+    count = get_db(db_name, profile_id)[coll_name].count_documents(query)
     return serialize_bson(
         {
+            "profile_id": (profile_id or "local"),
             "database": db_name,
             "collection": coll_name,
             "filter": query,
@@ -211,17 +242,19 @@ def distinct_values(
     field: str,
     filter_json: str = "{}",
     database: str | None = None,
+    profile_id: str | None = None,
 ) -> dict[str, Any]:
-    db_name = resolve_db_name(database)
+    db_name = resolve_db_name(database, profile_id)
     coll_name = validate_collection_name(collection)
     clean_field = (field or "").strip()
     if not clean_field:
         raise ValueError("field cannot be empty.")
     query = parse_json_value(filter_json, expected=dict, default={}, label="filter_json")
-    values = get_db(db_name)[coll_name].distinct(clean_field, query)
+    values = get_db(db_name, profile_id)[coll_name].distinct(clean_field, query)
     truncated = len(values) > MAX_DISTINCT_VALUES
     return serialize_bson(
         {
+            "profile_id": (profile_id or "local"),
             "database": db_name,
             "collection": coll_name,
             "field": clean_field,
@@ -237,19 +270,22 @@ def aggregate_read_only(
     pipeline_json: str,
     limit: int = 50,
     database: str | None = None,
+    profile_id: str | None = None,
 ) -> dict[str, Any]:
-    db_name = resolve_db_name(database)
+    db_name = resolve_db_name(database, profile_id)
     coll_name = validate_collection_name(collection)
     pipeline = parse_json_value(pipeline_json, expected=list, label="pipeline_json")
     assert_read_only_pipeline(pipeline)
 
-    safe_limit = max(1, min(MAX_AGG_LIMIT, limit))
+    max_limit = get_max_query_limit(profile_id)
+    safe_limit = max(1, min(max_limit, limit))
     has_limit = any("$limit" in stage for stage in pipeline)
     effective_pipeline = pipeline if has_limit else [*pipeline, {"$limit": safe_limit}]
 
-    results = list(get_db(db_name)[coll_name].aggregate(effective_pipeline))
+    results = list(get_db(db_name, profile_id)[coll_name].aggregate(effective_pipeline))
     return serialize_bson(
         {
+            "profile_id": (profile_id or "local"),
             "database": db_name,
             "collection": coll_name,
             "returned_count": len(results),

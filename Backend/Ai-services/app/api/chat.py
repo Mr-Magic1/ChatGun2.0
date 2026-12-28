@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.config import MAX_MESSAGES
 from app.logging_utils import get_logger, reset_log_context, set_log_context
+from app.mcp_client import call_tool
 
 router = APIRouter()
 logger = get_logger("api.chat")
@@ -20,11 +21,25 @@ class FileRef(BaseModel):
     name: str
 
 
+class DbProfileConfig(BaseModel):
+    profile_id: str = "local"
+    label: str = "Local MongoDB"
+    env: str = "local"
+    default_db: str | None = None
+    policy: str = "hitl_writes"
+    allow_system_db_writes: bool = False
+    max_query_limit: int = 100
+    uri: str | None = None
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=10000)
     thread_id: str = Field(min_length=1, max_length=200)
     user_id: str = Field(min_length=1, max_length=200)
     files: list[FileRef] = []
+    db_profile_id: str = "local"
+    db_profile: DbProfileConfig | None = None
+    dry_run: bool = False
 
 
 def sse(event: str, data: dict) -> str:
@@ -49,10 +64,43 @@ def read_artifact(artifact: dict | None) -> dict | None:
 
 async def run_turn(graph, body: ChatRequest):
     config = {"configurable": {"thread_id": body.thread_id}}
+    profile_id = (body.db_profile_id or "local").strip().lower() or "local"
+    profile_meta = {
+        "profile_id": profile_id,
+        "label": body.db_profile.label if body.db_profile else "Local MongoDB",
+        "env": body.db_profile.env if body.db_profile else "local",
+        "default_db": body.db_profile.default_db if body.db_profile else None,
+        "policy": body.db_profile.policy if body.db_profile else "hitl_writes",
+    }
+
+    # Sync non-local profile (incl. effective timed prod lock policy) before the turn; never pass URI into LLM state.
+    if body.db_profile and profile_id != "local" and body.db_profile.uri:
+        try:
+            await call_tool(
+                "register_connection_profile",
+                {
+                    "profile_id": profile_id,
+                    "uri": body.db_profile.uri,
+                    "default_db": body.db_profile.default_db,
+                    "label": body.db_profile.label,
+                    "env": body.db_profile.env,
+                    "policy": body.db_profile.policy,
+                    "allow_system_db_writes": body.db_profile.allow_system_db_writes,
+                    "max_query_limit": body.db_profile.max_query_limit,
+                },
+                server="mongodb",
+            )
+        except Exception:
+            logger.exception("Failed to register DB profile before chat turn", extra={"profile_id": profile_id})
+
     inputs = {
         "messages": [{"role": "user", "content": body.message}],
         "user_id": body.user_id,
+        "thread_id": body.thread_id,
         "files": [f.model_dump() for f in body.files],
+        "db_profile_id": profile_id,
+        "db_profile_meta": profile_meta,
+        "dry_run": bool(body.dry_run),
     }
     text, nodes = "", []
     log_tokens = set_log_context(thread_id=body.thread_id)

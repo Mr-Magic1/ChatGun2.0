@@ -2,6 +2,7 @@ import crypto from "crypto";
 import Message from "../models/messageSchema.js";
 import Thread from "../models/threadSchema.js";
 import * as files from "../services/fileService.js";
+import * as dbProfiles from "../services/dbProfileService.js";
 import { ensureThread, findThread, removeThread } from "../services/threadService.js";
 import { formatFileRecord, formatMessage, formatThread } from "../utils/helpers.js";
 import { HttpError } from "../utils/httpError.js";
@@ -50,6 +51,23 @@ export async function renameThread(req, res) {
 export async function deleteThread(req, res) {
   await removeThread(req.userId, req.params.threadId);
   res.json({ success: true, thread_id: req.params.threadId });
+}
+
+export async function setDbProfile(req, res) {
+  const profileId = String(req.body?.db_profile_id || "local").trim().toLowerCase() || "local";
+  const owned = await dbProfiles.listProfiles(req.userId);
+  if (!owned.some((p) => p.profile_id === profileId)) {
+    throw new HttpError(404, `MongoDB profile '${profileId}' not found.`);
+  }
+  const thread = await ensureThread(req.userId, req.params.threadId);
+  await Thread.updateOne(
+    { userId: req.userId, threadId: thread.threadId },
+    { $set: { dbProfileId: profileId } }
+  );
+  res.json({
+    success: true,
+    thread: { ...formatThread(thread.toObject()), db_profile_id: profileId },
+  });
 }
 
 export async function attachFiles(req, res) {

@@ -230,7 +230,11 @@ function parseSseFrame(frame) {
   }
 }
 
-export async function streamChatMessage(message, threadId, { onStatus, onToken, signal } = {}) {
+export async function streamChatMessage(
+  message,
+  threadId,
+  { onStatus, onToken, signal, dbProfileId = "local", dryRun = false } = {}
+) {
   const startedAt = performance.now();
   const headers = { "Content-Type": "application/json" };
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
@@ -238,7 +242,12 @@ export async function streamChatMessage(message, threadId, { onStatus, onToken, 
     method: "POST",
     headers,
     credentials: "include",
-    body: JSON.stringify({ message, thread_id: threadId }),
+    body: JSON.stringify({
+      message,
+      thread_id: threadId,
+      db_profile_id: dbProfileId || "local",
+      dry_run: Boolean(dryRun),
+    }),
     signal,
   });
 
@@ -390,8 +399,65 @@ export async function triggerFileDownload(fileId, filename = "download") {
   URL.revokeObjectURL(blobUrl);
 }
 
-export async function fetchDbApprovals(status = "all", limit = 100) {
-  const { data } = await api.get("/api/db/approvals", { params: { status, limit } });
+export async function fetchDbApprovals(statusOrParams = "all", limit = 100) {
+  const params =
+    typeof statusOrParams === "object" && statusOrParams !== null
+      ? statusOrParams
+      : { status: statusOrParams, limit };
+  const { data } = await api.get("/api/db/approvals", { params });
+  return data;
+}
+
+export async function bulkRejectDbWrites(approvalIds, note = "") {
+  const { data } = await api.post("/api/db/approvals/bulk-reject", {
+    approval_ids: approvalIds,
+    note,
+  });
+  return data;
+}
+
+export async function fetchApprovalDiff(approvalId) {
+  const { data } = await api.get(`/api/db/approvals/${encodeURIComponent(approvalId)}/diff`);
+  return data;
+}
+
+export async function rollbackDbWrite(approvalId) {
+  const { data } = await api.post(
+    `/api/db/approvals/${encodeURIComponent(approvalId)}/rollback`,
+    { confirm: true }
+  );
+  return data;
+}
+
+export async function downloadAuditReport(format = "csv", filters = {}) {
+  const response = await api.get("/api/db/audit/export", {
+    params: { format, limit: 200, ...filters },
+    responseType: "blob",
+  });
+  const blobUrl = URL.createObjectURL(response.data);
+  const link = document.createElement("a");
+  link.href = blobUrl;
+  link.download = `chatgun-audit-report.${format === "pdf" ? "pdf" : "csv"}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(blobUrl);
+}
+
+export async function fetchFirewallPolicies(mcpServer) {
+  const { data } = await api.get("/api/db/policies", {
+    params: mcpServer ? { mcp_server: mcpServer } : undefined,
+  });
+  return data.policies || [];
+}
+
+export async function saveFirewallPolicy(payload) {
+  const { data } = await api.post("/api/db/policies", payload);
+  return data.policy;
+}
+
+export async function deleteFirewallPolicy(policyId) {
+  const { data } = await api.delete(`/api/db/policies/${encodeURIComponent(policyId)}`);
   return data;
 }
 
@@ -469,6 +535,52 @@ export async function saveVaultSecret({ key_name, label, category, value }) {
 export async function deleteVaultSecret(keyName) {
   const { data } = await api.delete(`/api/settings/vault/${encodeURIComponent(keyName)}`);
   return data;
+}
+
+export async function fetchDbProfiles() {
+  const { data } = await api.get("/api/db/profiles");
+  return data.profiles || [];
+}
+
+export async function createDbProfile(payload) {
+  const { data } = await api.post("/api/db/profiles", payload);
+  return data.profile;
+}
+
+export async function updateDbProfile(profileId, payload) {
+  const { data } = await api.patch(`/api/db/profiles/${encodeURIComponent(profileId)}`, payload);
+  return data.profile;
+}
+
+export async function deleteDbProfile(profileId) {
+  const { data } = await api.delete(`/api/db/profiles/${encodeURIComponent(profileId)}`);
+  return data;
+}
+
+export async function testDbProfile(profileId) {
+  const { data } = await api.post(`/api/db/profiles/${encodeURIComponent(profileId)}/test`);
+  return data;
+}
+
+export async function unlockDbProfile(profileId, payload) {
+  const { data } = await api.post(
+    `/api/db/profiles/${encodeURIComponent(profileId)}/unlock`,
+    payload
+  );
+  return data.profile;
+}
+
+export async function lockDbProfile(profileId) {
+  const { data } = await api.post(`/api/db/profiles/${encodeURIComponent(profileId)}/lock`);
+  return data.profile;
+}
+
+export async function setThreadDbProfile(threadId, dbProfileId) {
+  const { data } = await api.patch(
+    `/api/threads/${encodeURIComponent(threadId)}/db-profile`,
+    { db_profile_id: dbProfileId }
+  );
+  return data.thread;
 }
 
 export default api;

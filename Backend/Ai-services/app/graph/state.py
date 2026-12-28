@@ -31,7 +31,11 @@ class ChatState(MessagesState):
 
     # input: sent by the gateway on every turn
     user_id: str
+    thread_id: str
     files: list[FileRef]          # PDFs attached to this chat
+    db_profile_id: str
+    db_profile_meta: dict         # sanitized metadata only (never contains URI)
+    dry_run: bool
 
     # router output
     route: Route
