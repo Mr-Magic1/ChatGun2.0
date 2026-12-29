@@ -21,16 +21,18 @@ from app.graph.nodes.database import database
 from app.graph.nodes.document import document
 from app.graph.nodes.image import image
 from app.graph.nodes.retrieve import retrieve
+from app.graph.nodes.sql_worker import sql_worker
 from app.graph.state import ChatState
 from app.llm import get_llm
 from app.logging_utils import get_logger
 
 logger = get_logger("node.planner")
 
-StepTool = Literal["database", "retrieve", "calculate", "document", "image", "chat"]
+StepTool = Literal["database", "sql", "retrieve", "calculate", "document", "image", "chat"]
 
 STEP_WORKERS = {
     "database": database,
+    "sql": sql_worker,
     "retrieve": retrieve,
     "calculate": calculate,
     "document": document,
@@ -175,14 +177,16 @@ async def step_executor(state: ChatState) -> dict:
     artifact = state.get("artifact")
     budget_used = int(state.get("plan_budget_used") or 0)
 
-    # If resuming after HITL approval, mark waiting_hitl step(s) completed in place (avoids false loop detection)
+    # If resuming after HITL approval, mark waiting_hitl step(s) resolved in place (avoids false loop detection)
     if state.get("plan_resume"):
         pending_approvals = []
         outcome = (state.get("approval_outcome") or "Human approval handled.").strip()
+        is_rejected = any(tok in outcome.lower() for tok in ("reject", "denied", "cancel", "decline"))
+        resolved_status = "failed" if is_rejected else "completed"
         for step in plan:
             if step.get("status") == "waiting_hitl":
-                step["status"] = "completed"
-                step["summary"] = f"HITL resolved: {outcome}"
+                step["status"] = resolved_status
+                step["summary"] = f"HITL {'rejected' if is_rejected else 'resolved'}: {outcome}"
                 existing_idx = next(
                     (i for i, e in enumerate(scratchpad) if e.get("step_id") == step["id"]),
                     None,
@@ -191,7 +195,7 @@ async def step_executor(state: ChatState) -> dict:
                     "step_id": step["id"],
                     "tool": step["tool"],
                     "goal": step["goal"],
-                    "status": "completed",
+                    "status": resolved_status,
                     "summary": step["summary"],
                 }
                 if existing_idx is not None:
@@ -199,7 +203,7 @@ async def step_executor(state: ChatState) -> dict:
                 else:
                     scratchpad.append(resolved_entry)
                 _emit(
-                    "step_completed",
+                    "step_completed" if not is_rejected else "step_failed",
                     {"step_id": step["id"], "tool": step["tool"], "summary": step["summary"]},
                 )
 
@@ -208,6 +212,8 @@ async def step_executor(state: ChatState) -> dict:
         return {
             "plan": plan,
             "scratchpad": scratchpad,
+            "pending_approvals": pending_approvals,
+            "approval_outcome": "",
             "plan_resume": False,
             "plan_paused": False,
         }

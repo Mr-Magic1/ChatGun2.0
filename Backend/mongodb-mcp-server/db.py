@@ -117,28 +117,32 @@ class ConnectionManager:
                 is_builtin=True,
             )
 
+            self._loaded_env = True
             raw_extra = os.getenv("MONGO_PROFILES_JSON", "").strip()
             if raw_extra:
                 try:
                     parsed = json.loads(raw_extra)
-                    items = parsed.values() if isinstance(parsed, dict) else parsed
-                    if isinstance(items, list) or not isinstance(parsed, (list, dict)):
-                        for item in items:
-                            if isinstance(item, dict) and item.get("profile_id") and item.get("uri"):
-                                self.register_profile(
-                                    profile_id=str(item["profile_id"]),
-                                    uri=str(item["uri"]),
-                                    default_db=item.get("default_db"),
-                                    label=str(item.get("label") or ""),
-                                    env=str(item.get("env") or "staging"),
-                                    policy=str(item.get("policy") or "hitl_writes"),
-                                    allow_system_db_writes=bool(item.get("allow_system_db_writes", False)),
-                                    max_query_limit=int(item.get("max_query_limit", 100)),
-                                )
+                    if isinstance(parsed, dict):
+                        items = list(parsed.values())
+                    elif isinstance(parsed, list):
+                        items = parsed
+                    else:
+                        items = []
+                    for item in items:
+                        if isinstance(item, dict) and item.get("profile_id") and item.get("uri"):
+                            self.register_profile(
+                                profile_id=str(item["profile_id"]),
+                                uri=str(item["uri"]),
+                                default_db=item.get("default_db"),
+                                label=str(item.get("label") or ""),
+                                env=str(item.get("env") or "staging"),
+                                policy=str(item.get("policy") or "hitl_writes"),
+                                allow_system_db_writes=bool(item.get("allow_system_db_writes", False)),
+                                max_query_limit=int(item.get("max_query_limit", 100)),
+                            )
                 except Exception:
                     # Never crash local profile startup due to malformed extra profile JSON
                     pass
-            self._loaded_env = True
 
     def _evict_idle_locked(self) -> None:
         cutoff = time.monotonic() - _idle_timeout_seconds()

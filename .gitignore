@@ -16,6 +16,11 @@ ServiceAccountKey.json
 .env.*
 !.env.example
 !.env.sample
+!.env.template
+*.key
+*.pem
+.vault.key
+.jwt.secret
 
 # =====================================
 # Build & Distribution
@@ -95,6 +100,14 @@ desktop.ini
 # =====================================
 coverage/
 .nyc_output/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+coverage.xml
+playwright-report/
+test-results/
 
 # =====================================
 # Temporary Files
@@ -102,18 +115,26 @@ coverage/
 tmp/
 temp/
 .cache/
+.vite/
 *.tmp
+*.bak
+*.orig
+*.rej
 
 # =====================================
-# Database
+# Database & Runtime Data
 # =====================================
 *.sqlite
 *.sqlite3
 *.sqlite-wal
 *.sqlite-shm
 *.db
+*.duckdb
+*.duckdb.wal
 Backend/Ai-services/data/
+Backend/mongodb-mcp-server/data/
 Backend/mcp-server/generated/
+Backend/browser-mcp-server/screenshots/
 Backend/Ai-services/generated_files/
 Backend/server/uploads/
 Backend/server/data/

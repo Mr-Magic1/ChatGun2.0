@@ -7,6 +7,7 @@ async function dbConnect() {
     } catch (err) {
         console.error("Database Error:");
         console.error(err);
+        throw err;
     }
 } 
 

@@ -109,7 +109,16 @@ def cmd_approve(args: argparse.Namespace) -> int:
         print(f"Next step: call execute_approved_write(approval_id='{approved['approval_id']}')")
         return 0
 
-    claimed = hitl.claim_approved_for_execution(args.approval_id)
+    record_server = (record.get("mcp_server") or "mongodb").lower()
+    if record_server != "mongodb":
+        print(
+            f"Approval '{args.approval_id}' belongs to MCP server '{record_server}'. "
+            "Use the Approvals UI (POST /api/db/approvals/{id}/approve) to execute non-MongoDB approvals.",
+            file=sys.stderr,
+        )
+        return 1
+
+    claimed = hitl.claim_approved_for_execution(args.approval_id, expected_server="mongodb")
     profile_id = claimed.get("profile_id") or claimed.get("preview", {}).get("profile_id") or "local"
     try:
         snap = write_tools.capture_before_snapshot(
@@ -155,6 +164,14 @@ def cmd_rollback(args: argparse.Namespace) -> int:
         return 1
     if snap.get("rolled_back_at"):
         print(f"Already rolled back at {snap['rolled_back_at']}.", file=sys.stderr)
+        return 1
+    snap_server = (snap.get("mcp_server") or "mongodb").lower()
+    if snap_server != "mongodb":
+        print(
+            f"Snapshot '{args.approval_id}' belongs to MCP server '{snap_server}'. "
+            "Use the Approvals UI to roll back non-MongoDB snapshots.",
+            file=sys.stderr,
+        )
         return 1
     print(f"Target   : {snap['profile_id']} -> {snap['database']}.{snap['collection']}")
     print(f"Reverts  : {snap['operation']} ({snap['doc_count']} doc(s), truncated={snap['truncated']})")

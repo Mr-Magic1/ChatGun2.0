@@ -207,6 +207,8 @@ export default function DataBlockCard({
         profile_id: block.profile_id || "local",
         tool_name: block.tool_name || "",
         query_args: block.arguments || {},
+        sql: block.sql || block.arguments?.sql || "",
+        file_ids: block.file_ids || block.arguments?.file_ids || [],
         snapshot: block,
       });
     } finally {

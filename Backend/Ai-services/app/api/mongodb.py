@@ -29,23 +29,27 @@ class ApproveRequest(BaseModel):
     confirm: bool = False
     confirm_id: str = ""
     user_id: str = "ui-user"
+    is_admin: bool = False
     note: str = ""
 
 
 class RejectRequest(BaseModel):
     user_id: str = "ui-user"
+    is_admin: bool = False
     note: str = ""
 
 
 class BulkRejectRequest(BaseModel):
     approval_ids: list[str] = Field(default_factory=list)
     user_id: str = "ui-user"
+    is_admin: bool = False
     note: str = ""
 
 
 class RollbackRequest(BaseModel):
     confirm: bool = False
     user_id: str = "ui-user"
+    is_admin: bool = False
 
 
 class PolicyRequest(BaseModel):
@@ -54,6 +58,7 @@ class PolicyRequest(BaseModel):
     profile_id: str = "*"
     mode: str
     user_id: str = "ui-user"
+    is_admin: bool = False
 
 
 class ProfileTestRequest(BaseModel):
@@ -98,18 +103,53 @@ async def rerun_read_only_query(body: RerunQueryRequest):
             server="mongodb",
         )
     safe_args = dict(body.arguments or {})
-    safe_args["profile_id"] = profile_id
-    obs = await call_tool(body.tool_name, safe_args, server="mongodb", timeout=45)
-    block = extract_data_block(body.tool_name, safe_args, obs, profile_id=profile_id, block_id="refresh")
+    if body.tool_name in {"query_sql_read_only", "query_data_file", "list_sql_tables"}:
+        obs = await call_tool(body.tool_name, safe_args, server="sql", timeout=45)
+        block = extract_data_block(
+            body.tool_name, safe_args, obs, profile_id=profile_id or "sql", block_id="refresh"
+        )
+    else:
+        safe_args["profile_id"] = profile_id
+        obs = await call_tool(body.tool_name, safe_args, server="mongodb", timeout=45)
+        block = extract_data_block(body.tool_name, safe_args, obs, profile_id=profile_id, block_id="refresh")
     if not block:
         raise HTTPException(422, "Query returned no tabular rows to display.")
     return {"success": True, "data_block": block}
 
 
+def _ensure_approval_access(record: dict | None, user_id: str, is_admin: bool) -> dict:
+    if not record:
+        raise HTTPException(404, "Approval record not found.")
+    owner = (record.get("user_id") or "").strip()
+    caller = (user_id or "").strip()
+    if is_admin:
+        return record
+    if caller and owner != caller:
+        raise HTTPException(403, "You do not have permission to access this approval.")
+    return record
+
+
+def _csv_cell(val) -> str:
+    s = "" if val is None else str(val)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{s}"
+    return s
+
+
 async def _execute_approved(approval_id: str):
+    current_pre = await asyncio.to_thread(hitl.get_approval, approval_id)
+    srv = (current_pre or {}).get("mcp_server") or "mongodb"
+    tool_map = {
+        "sql": "execute_approved_sql_write",
+        "github": "execute_approved_github_write",
+        "workspace": "execute_approved_workspace_write",
+        "browser": "execute_approved_browser_action",
+        "comms": "execute_approved_comms_action",
+    }
+    tool_name = tool_map.get(srv, "execute_approved_write")
     try:
         return await call_tool(
-            "execute_approved_write", {"approval_id": approval_id}, server="mongodb"
+            tool_name, {"approval_id": approval_id}, server=srv
         )
     except Exception as exc:
         logger.exception("Approved write execution failed", extra={"approval_id": approval_id})
@@ -131,7 +171,10 @@ async def list_approvals(
     mcp_server: str | None = None,
     profile_id: str | None = None,
     thread_id: str | None = None,
+    user_id: str | None = None,
+    is_admin: bool = False,
 ):
+    scoped_user = None if is_admin else ((user_id or "").strip() or None)
     approvals = await asyncio.to_thread(
         hitl.list_approvals,
         status=status,
@@ -140,14 +183,22 @@ async def list_approvals(
         mcp_server=mcp_server,
         profile_id=profile_id,
         thread_id=thread_id,
+        user_id=scoped_user,
     )
     return {"status_filter": status, "count": len(approvals), "approvals": approvals}
 
 
 @router.get("/audit")
-async def audit_log(limit: int = 25, mcp_server: str | None = None, profile_id: str | None = None):
+async def audit_log(
+    limit: int = 25,
+    mcp_server: str | None = None,
+    profile_id: str | None = None,
+    user_id: str | None = None,
+    is_admin: bool = False,
+):
+    scoped_user = None if is_admin else ((user_id or "").strip() or None)
     entries = await asyncio.to_thread(
-        hitl.get_audit_log, limit=limit, mcp_server=mcp_server, profile_id=profile_id
+        hitl.get_audit_log, limit=limit, mcp_server=mcp_server, profile_id=profile_id, user_id=scoped_user
     )
     return {"count": len(entries), "entries": entries}
 
@@ -162,11 +213,11 @@ def _build_audit_csv(entries: list[dict]) -> bytes:
     ])
     for e in entries:
         writer.writerow([
-            e.get("id"), e.get("created_at"), e.get("event"), e.get("risk"),
-            e.get("mcp_server"), e.get("profile_id"), e.get("operation"),
-            e.get("database"), e.get("collection"), e.get("actor"),
-            e.get("user_id"), e.get("thread_id"), e.get("correlation_id"),
-            e.get("approval_id"),
+            _csv_cell(e.get("id")), _csv_cell(e.get("created_at")), _csv_cell(e.get("event")), _csv_cell(e.get("risk")),
+            _csv_cell(e.get("mcp_server")), _csv_cell(e.get("profile_id")), _csv_cell(e.get("operation")),
+            _csv_cell(e.get("database")), _csv_cell(e.get("collection")), _csv_cell(e.get("actor")),
+            _csv_cell(e.get("user_id")), _csv_cell(e.get("thread_id")), _csv_cell(e.get("correlation_id")),
+            _csv_cell(e.get("approval_id")),
         ])
     return buf.getvalue().encode("utf-8")
 
@@ -218,9 +269,16 @@ async def export_audit(
     limit: int = 100,
     mcp_server: str | None = None,
     profile_id: str | None = None,
+    user_id: str | None = None,
+    is_admin: bool = False,
 ):
+    scoped_user = None if is_admin else ((user_id or "").strip() or None)
     entries = await asyncio.to_thread(
-        hitl.get_audit_log, limit=min(200, max(1, limit)), mcp_server=mcp_server, profile_id=profile_id
+        hitl.get_audit_log,
+        limit=min(200, max(1, limit)),
+        mcp_server=mcp_server,
+        profile_id=profile_id,
+        user_id=scoped_user,
     )
     fmt = format.strip().lower()
     if fmt == "pdf":
@@ -242,12 +300,26 @@ async def export_audit(
 async def bulk_reject(body: BulkRejectRequest):
     if not body.approval_ids:
         raise HTTPException(400, "approval_ids cannot be empty.")
-    return await asyncio.to_thread(
+    allowed_ids = []
+    skipped = []
+    for raw_id in body.approval_ids:
+        aid = str(raw_id).strip()
+        rec = await asyncio.to_thread(hitl.get_approval, aid)
+        if not rec:
+            skipped.append({"approval_id": aid, "reason": "Not found"})
+            continue
+        if not body.is_admin and body.user_id and (rec.get("user_id") or "") != body.user_id:
+            skipped.append({"approval_id": aid, "reason": "Forbidden"})
+            continue
+        allowed_ids.append(aid)
+    res = await asyncio.to_thread(
         hitl.bulk_reject_approvals,
-        body.approval_ids,
+        allowed_ids,
         decided_by=f"ui:{body.user_id}",
         note=body.note,
     )
+    res["skipped"] = [*skipped, *(res.get("skipped") or [])]
+    return res
 
 
 @router.post("/approvals/{approval_id}/approve")
@@ -255,9 +327,11 @@ async def approve_and_execute(approval_id: str, body: ApproveRequest):
     if not body.confirm:
         raise HTTPException(400, "Explicit confirm=true is required to approve a write.")
 
-    record = await asyncio.to_thread(hitl.get_approval, approval_id)
-    if not record:
-        raise HTTPException(404, f"Approval '{approval_id}' not found.")
+    record = _ensure_approval_access(
+        await asyncio.to_thread(hitl.get_approval, approval_id),
+        body.user_id,
+        body.is_admin,
+    )
     if record["risk"] == "CRITICAL" and body.confirm_id.strip() != approval_id:
         raise HTTPException(
             400,
@@ -283,9 +357,11 @@ async def retry_approved_write(approval_id: str, body: ApproveRequest):
     if not body.confirm:
         raise HTTPException(400, "Explicit confirm=true is required to retry an approved write.")
 
-    record = await asyncio.to_thread(hitl.get_approval, approval_id)
-    if not record:
-        raise HTTPException(404, f"Approval '{approval_id}' not found.")
+    record = _ensure_approval_access(
+        await asyncio.to_thread(hitl.get_approval, approval_id),
+        body.user_id,
+        body.is_admin,
+    )
     if record["status"] != "approved":
         raise HTTPException(
             409,
@@ -302,6 +378,11 @@ async def retry_approved_write(approval_id: str, body: ApproveRequest):
 
 @router.post("/approvals/{approval_id}/reject")
 async def reject_write(approval_id: str, body: RejectRequest):
+    _ensure_approval_access(
+        await asyncio.to_thread(hitl.get_approval, approval_id),
+        body.user_id,
+        body.is_admin,
+    )
     try:
         return await call_tool(
             "reject_pending_write",
@@ -317,7 +398,12 @@ async def reject_write(approval_id: str, body: RejectRequest):
 
 
 @router.get("/approvals/{approval_id}/diff")
-async def get_approval_diff(approval_id: str):
+async def get_approval_diff(approval_id: str, user_id: str = "", is_admin: bool = False):
+    _ensure_approval_access(
+        await asyncio.to_thread(hitl.get_approval, approval_id),
+        user_id,
+        is_admin,
+    )
     snap = await asyncio.to_thread(hitl.get_rollback_snapshot, approval_id, include_bson=False)
     if not snap:
         raise HTTPException(404, f"No snapshot found for approval '{approval_id}'.")
@@ -328,11 +414,24 @@ async def get_approval_diff(approval_id: str):
 async def rollback_write(approval_id: str, body: RollbackRequest):
     if not body.confirm:
         raise HTTPException(400, "Explicit confirm=true is required to rollback a write.")
+    record = _ensure_approval_access(
+        await asyncio.to_thread(hitl.get_approval, approval_id),
+        body.user_id,
+        body.is_admin,
+    )
+    srv = (record.get("mcp_server") or "mongodb").lower()
+    rollback_map = {
+        "mongodb": "rollback_approved_write",
+        "sql": "rollback_approved_sql_write",
+    }
+    tool_name = rollback_map.get(srv)
+    if not tool_name:
+        raise HTTPException(400, f"Rollback is not supported for MCP server '{srv}'.")
     try:
         return await call_tool(
-            "rollback_approved_write",
+            tool_name,
             {"approval_id": approval_id, "decided_by": f"ui:{body.user_id}"},
-            server="mongodb",
+            server=srv,
         )
     except Exception as exc:
         raise HTTPException(409, str(exc))
@@ -346,6 +445,8 @@ async def get_policies(mcp_server: str | None = None):
 
 @router.post("/policies")
 async def upsert_policy(body: PolicyRequest):
+    if not body.is_admin:
+        raise HTTPException(403, "Only administrators can modify Action Firewall policies.")
     try:
         policy = await asyncio.to_thread(
             hitl.set_tool_policy,
@@ -361,7 +462,9 @@ async def upsert_policy(body: PolicyRequest):
 
 
 @router.delete("/policies/{policy_id}")
-async def remove_policy(policy_id: int):
+async def remove_policy(policy_id: int, is_admin: bool = False):
+    if not is_admin:
+        raise HTTPException(403, "Only administrators can delete Action Firewall policies.")
     try:
         return await asyncio.to_thread(hitl.delete_tool_policy, policy_id)
     except ValueError as exc:

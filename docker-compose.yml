@@ -1,0 +1,100 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-chatgun}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-chatgun-change-me}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local-ai"]
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
+  ai-service:
+    build:
+      context: ./Backend
+      dockerfile: Ai-services/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ./Backend/Ai-services/.env
+    environment:
+      MONGO_URI: mongodb://mongo:27017/ChatGun
+      OLLAMA_BASE_URL: http://ollama:11434
+      HITL_DB_PATH: /app/Backend/mongodb-mcp-server/data/hitl.sqlite
+      DATA_DIR: /app/Backend/Ai-services/data
+    ports:
+      - "8000:8000"
+    volumes:
+      - ai_data:/app/Backend/Ai-services/data
+      - hitl_data:/app/Backend/mongodb-mcp-server/data
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  server:
+    build:
+      context: ./Backend/server
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ./Backend/server/.env
+    environment:
+      MONGO_URI: mongodb://mongo:27017/ChatGun
+      AI_SERVICE_URL: http://ai-service:8000
+      FRONTEND_URL: http://localhost:8080
+      PORT: 3000
+    ports:
+      - "3000:3000"
+    volumes:
+      - server_uploads:/app/uploads
+      - server_data:/app/data
+    depends_on:
+      mongo:
+        condition: service_healthy
+      ai-service:
+        condition: service_started
+
+  frontend:
+    build:
+      context: ./Frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_SERVER_URL: http://localhost:3000
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      - server
+
+volumes:
+  mongo_data:
+  minio_data:
+  ollama_data:
+  ai_data:
+  hitl_data:
+  server_uploads:
+  server_data:

@@ -68,6 +68,7 @@ const INTENT_LABELS = {
   image: "Image",
   calculation: "Math",
   database: "MongoDB",
+  sql: "SQL",
   memory: "Memory",
   plan: "Plan",
 };
@@ -392,6 +393,7 @@ export default function ChatArea({
   onRegenerate,
   onEditResend,
   onForkMessage,
+  onSavePlaybook,
   onUploadFile,
   onUploadFiles,
   uploadQueue = [],
@@ -408,6 +410,9 @@ export default function ChatArea({
   onToggleDryRun,
   incognito = false,
   onToggleIncognito,
+  localOnly = false,
+  llmStatus = null,
+  onToggleLocalOnly,
   onOpenMemory,
   onDeleteMemory,
   onCitationClick,
@@ -636,6 +641,12 @@ export default function ChatArea({
           </span>
         </div>
       </div>
+
+      {localOnly && (
+        <div className="flex items-center justify-center gap-1.5 border-b border-emerald-200/80 bg-emerald-50/70 px-4 py-1 text-[11px] font-medium text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+          <span>🔒 Local-Only Privacy Shield ON — routed strictly to local {llmStatus?.default_local_provider === "lmstudio" ? "LM Studio" : "Ollama"} (fails closed if offline; zero cloud calls).</span>
+        </div>
+      )}
 
       {incognito && (
         <div className="flex items-center justify-center gap-1.5 border-b border-amber-200/80 bg-amber-50/70 px-4 py-1 text-[11px] font-medium text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
@@ -933,6 +944,15 @@ export default function ChatArea({
                           >
                             <BranchIcon className="h-3.5 w-3.5" />
                           </ActionButton>
+                          {onSavePlaybook && msg.plan_steps?.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => onSavePlaybook(msg)}
+                              className="ml-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                            >
+                              Save as Playbook
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1106,20 +1126,54 @@ export default function ChatArea({
           </div>
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400 dark:text-slate-500">
             <span>Enter to send · Shift+Enter for new line · Drag &amp; drop docs, code, CSV or Excel</span>
-            {onToggleDryRun && (
-              <button
-                type="button"
-                onClick={onToggleDryRun}
-                aria-pressed={dryRun}
-                className={`rounded-full border px-2 py-0.5 font-semibold transition cursor-pointer ${
-                  dryRun
-                    ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
-                    : "border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
-                }`}
-              >
-                {dryRun ? "Dry-Run: ON (simulate only)" : "Dry-Run: OFF"}
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onToggleLocalOnly && (() => {
+                const defaultLocal = llmStatus?.default_local_provider || "ollama";
+                const localHealth = llmStatus?.local_providers?.[defaultLocal];
+                const localLabel = defaultLocal === "lmstudio" ? "LM Studio" : "Ollama";
+                const cloudName = { gemini: "Gemini", openai: "OpenAI", anthropic: "Anthropic" }[llmStatus?.default_provider || "gemini"] || "Gemini";
+                const offline = localOnly && localHealth && !localHealth.ok;
+                return (
+                  <button
+                    type="button"
+                    onClick={onToggleLocalOnly}
+                    aria-pressed={localOnly}
+                    title={
+                      localOnly
+                        ? offline
+                          ? `Local ${localLabel} is offline — requests will fail closed (no cloud fallback).`
+                          : `Hard local-only mode: data stays on this device via ${localLabel}.`
+                        : `Currently using ${cloudName}. Click to lock this chat to local ${localLabel}.`
+                    }
+                    className={`rounded-full border px-2 py-0.5 font-semibold transition cursor-pointer ${
+                      localOnly
+                        ? offline
+                          ? "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300"
+                          : "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300"
+                        : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                    }`}
+                  >
+                    {localOnly
+                      ? `🔒 Local ${localLabel}${offline ? " (Offline)" : " — data stays on device"}`
+                      : `☁ ${cloudName}`}
+                  </button>
+                );
+              })()}
+              {onToggleDryRun && (
+                <button
+                  type="button"
+                  onClick={onToggleDryRun}
+                  aria-pressed={dryRun}
+                  className={`rounded-full border px-2 py-0.5 font-semibold transition cursor-pointer ${
+                    dryRun
+                      ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300"
+                      : "border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
+                  }`}
+                >
+                  {dryRun ? "Dry-Run: ON (simulate only)" : "Dry-Run: OFF"}
+                </button>
+              )}
+            </div>
           </div>
         </form>
       </div>

@@ -10,6 +10,7 @@ from app.graph.nodes.memory_cmd import memory_cmd
 from app.graph.nodes.planner import planner, step_executor, synthesizer, verifier
 from app.graph.nodes.retrieve import retrieve
 from app.graph.nodes.router import router
+from app.graph.nodes.sql_worker import sql_worker
 from app.graph.nodes.summarize import summarize
 from app.graph.state import ChatState
 
@@ -19,6 +20,7 @@ WORKERS = {
     "image": image,
     "calculate": calculate,
     "database": database,
+    "sql": sql_worker,
     "memory": memory_cmd,
 }
 

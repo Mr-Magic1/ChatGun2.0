@@ -5,6 +5,7 @@ Shared across MCP servers, AI services, and `approve_cli.py` without fragile `im
 import json
 import os
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -56,12 +57,16 @@ def get_ttl_seconds() -> int:
         return 900
 
 
-def _connect() -> sqlite3.Connection:
+@contextmanager
+def _connect():
     HITL_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(HITL_DB_PATH, isolation_level=None)
+    conn = sqlite3.connect(HITL_DB_PATH, timeout=15.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
+    conn.execute("PRAGMA busy_timeout=15000")
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
@@ -72,6 +77,7 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition
 
 def init_db() -> None:
     with _connect() as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS pending_approvals (
@@ -367,6 +373,30 @@ def compute_risk(operation: str, payload: dict[str, Any], preview: dict[str, Any
         return "HIGH"
     if operation == "atlas_create_suggested_index":
         return "MEDIUM"
+    if operation == "git_push":
+        return "CRITICAL"
+    if operation in {"workspace_write_file", "workspace_patch_file", "git_commit"}:
+        return "HIGH"
+    if operation == "git_branch":
+        return "MEDIUM"
+    if operation == "browser_login":
+        return "CRITICAL"
+    if operation in {"browser_submit_form", "browser_upload_file", "browser_click_action"}:
+        return "HIGH"
+    if operation in {"sql_drop", "sql_truncate", "sql_delete_all", "sql_update_all", "github_merge_pr"}:
+        return "CRITICAL"
+    if operation in {
+        "sql_delete", "sql_update", "sql_alter",
+        "github_close_issue", "github_trigger_workflow",
+    }:
+        return "HIGH"
+    if operation in {
+        "sql_insert", "sql_create",
+        "github_post_pr_comment", "github_create_issue",
+    }:
+        return "MEDIUM"
+    if operation in {"gmail_send_email", "gcal_create_event", "slack_post_message", "notion_append_page"}:
+        return "HIGH"
     if operation == "delete_documents":
         matched = preview.get("matched_count", 0)
         if payload.get("many") and not payload.get("filter"):
@@ -884,7 +914,7 @@ def bulk_reject_approvals(
     return {"rejected": rejected, "skipped": skipped, "count": len(rejected)}
 
 
-def claim_approved_for_execution(approval_id: str) -> dict[str, Any]:
+def claim_approved_for_execution(approval_id: str, *, expected_server: str | None = None) -> dict[str, Any]:
     """Atomically claim an 'approved' record so each approval executes at most once."""
     init_db()
     aid = approval_id.strip()
@@ -898,6 +928,11 @@ def claim_approved_for_execution(approval_id: str) -> dict[str, Any]:
             ).fetchone()
             if not row:
                 raise ValueError(f"Approval '{aid}' not found.")
+            actual_server = (row["mcp_server"] if "mcp_server" in row.keys() else "mongodb") or "mongodb"
+            if expected_server and actual_server.lower() != expected_server.strip().lower():
+                raise ValueError(
+                    f"Approval '{aid}' belongs to server '{actual_server}', not '{expected_server}'."
+                )
             if row["status"] != "approved":
                 raise ValueError(
                     f"Approval '{aid}' is not approved for execution (current status: {row['status']}). "
@@ -1066,6 +1101,7 @@ def get_audit_log(
     *,
     mcp_server: str | None = None,
     profile_id: str | None = None,
+    user_id: str | None = None,
 ) -> list[dict[str, Any]]:
     init_db()
     limit = max(1, min(200, limit))
@@ -1077,6 +1113,9 @@ def get_audit_log(
     if profile_id and profile_id.lower() != "all":
         clauses.append("profile_id = ?")
         params.append(profile_id.lower())
+    if user_id:
+        clauses.append("user_id = ?")
+        params.append(user_id)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     params.append(limit)
     with _connect() as conn:

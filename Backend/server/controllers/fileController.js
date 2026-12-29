@@ -4,7 +4,7 @@ import { formatFileRecord } from "../utils/helpers.js";
 import { HttpError } from "../utils/httpError.js";
 
 const INLINE = new Set([
-  "pdf", "jpg", "jpeg", "png", "webp", "mp4", "webm", "mp3", "wav", "ogg", "m4a",
+  "pdf", "jpg", "jpeg", "png", "webp", "gif", "mp4", "webm", "mov", "mp3", "wav", "ogg", "m4a",
   "txt", "md", "markdown", "csv", "tsv", "json",
 ]);
 

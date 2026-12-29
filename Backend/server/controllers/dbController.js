@@ -13,6 +13,8 @@ export async function listApprovals(req, res) {
     const params = {
       status: String(req.query.status || "pending"),
       limit: Math.min(200, Math.max(1, Number.parseInt(req.query.limit, 10) || 50)),
+      user_id: req.userId,
+      is_admin: req.userRole === "admin",
     };
     if (req.query.risk) params.risk = String(req.query.risk);
     if (req.query.mcp_server) params.mcp_server = String(req.query.mcp_server);
@@ -29,6 +31,8 @@ export async function getAuditLog(req, res) {
   try {
     const params = {
       limit: Math.min(200, Math.max(1, Number.parseInt(req.query.limit, 10) || 25)),
+      user_id: req.userId,
+      is_admin: req.userRole === "admin",
     };
     if (req.query.mcp_server) params.mcp_server = String(req.query.mcp_server);
     if (req.query.profile_id) params.profile_id = String(req.query.profile_id);
@@ -45,6 +49,8 @@ export async function exportAudit(req, res) {
     const params = {
       format,
       limit: Math.min(200, Math.max(1, Number.parseInt(req.query.limit, 10) || 100)),
+      user_id: req.userId,
+      is_admin: req.userRole === "admin",
     };
     if (req.query.mcp_server) params.mcp_server = String(req.query.mcp_server);
     if (req.query.profile_id) params.profile_id = String(req.query.profile_id);
@@ -66,6 +72,7 @@ export async function bulkRejectWrites(req, res) {
     const { data } = await ai.post("/db/approvals/bulk-reject", {
       approval_ids: Array.isArray(req.body?.approval_ids) ? req.body.approval_ids : [],
       user_id: req.userId,
+      is_admin: req.userRole === "admin",
       note: String(req.body?.note || ""),
     });
     res.json({ success: true, ...data });
@@ -77,7 +84,9 @@ export async function bulkRejectWrites(req, res) {
 export async function getApprovalDiff(req, res) {
   try {
     const id = encodeURIComponent(req.params.approvalId);
-    const { data } = await ai.get(`/db/approvals/${id}/diff`);
+    const { data } = await ai.get(`/db/approvals/${id}/diff`, {
+      params: { user_id: req.userId, is_admin: req.userRole === "admin" },
+    });
     res.json({ success: true, ...data });
   } catch (err) {
     rethrowUpstream(err);
@@ -90,6 +99,7 @@ export async function rollbackWrite(req, res) {
     const { data } = await ai.post(`/db/approvals/${id}/rollback`, {
       confirm: Boolean(req.body?.confirm),
       user_id: req.userId,
+      is_admin: req.userRole === "admin",
     });
     res.json({ success: true, ...data });
   } catch (err) {
@@ -115,6 +125,7 @@ export async function upsertPolicy(req, res) {
       profile_id: String(req.body?.profile_id || "*"),
       mode: String(req.body?.mode || ""),
       user_id: req.userId,
+      is_admin: req.userRole === "admin",
     });
     res.json({ success: true, ...data });
   } catch (err) {
@@ -124,7 +135,9 @@ export async function upsertPolicy(req, res) {
 
 export async function removePolicy(req, res) {
   try {
-    const { data } = await ai.delete(`/db/policies/${encodeURIComponent(req.params.policyId)}`);
+    const { data } = await ai.delete(`/db/policies/${encodeURIComponent(req.params.policyId)}`, {
+      params: { is_admin: req.userRole === "admin" },
+    });
     res.json({ success: true, ...data });
   } catch (err) {
     rethrowUpstream(err);
@@ -138,6 +151,7 @@ export async function approveWrite(req, res) {
       confirm: Boolean(req.body?.confirm),
       confirm_id: String(req.body?.confirm_id || ""),
       user_id: req.userId,
+      is_admin: req.userRole === "admin",
       note: String(req.body?.note || ""),
     });
     res.json({ success: true, ...data });
@@ -153,6 +167,7 @@ export async function retryWrite(req, res) {
       confirm: Boolean(req.body?.confirm),
       confirm_id: String(req.body?.confirm_id || ""),
       user_id: req.userId,
+      is_admin: req.userRole === "admin",
     });
     res.json({ success: true, ...data });
   } catch (err) {
@@ -165,6 +180,7 @@ export async function rejectWrite(req, res) {
     const id = encodeURIComponent(req.params.approvalId);
     const { data } = await ai.post(`/db/approvals/${id}/reject`, {
       user_id: req.userId,
+      is_admin: req.userRole === "admin",
       note: String(req.body?.note || ""),
     });
     res.json({ success: true, ...data });

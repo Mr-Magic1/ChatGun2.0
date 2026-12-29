@@ -157,7 +157,7 @@ export default function MemoryPage({ dbProfiles = [], focusMemoryId = null, onCl
     return () => {
       cancelled = true;
     };
-  }, [focusMemoryId, onClearFocus]);
+  }, [focusMemoryId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const scopeOptions = useMemo(() => {
     const set = new Set(["global"]);

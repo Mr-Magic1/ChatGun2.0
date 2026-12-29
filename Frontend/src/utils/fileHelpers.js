@@ -1,6 +1,6 @@
 const IMAGE_TYPES = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
 const VIDEO_TYPES = new Set(["mp4", "webm", "mov"]);
-const AUDIO_TYPES = new Set(["mp3", "wav", "ogg"]);
+const AUDIO_TYPES = new Set(["mp3", "wav", "ogg", "m4a"]);
 const TABULAR_TYPES = new Set(["csv", "tsv", "xlsx", "xls"]);
 const TEXT_TYPES = new Set(["txt", "md", "markdown", "csv", "tsv", "json"]);
 const PREVIEWABLE_TYPES = new Set([

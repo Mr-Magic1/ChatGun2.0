@@ -4,7 +4,7 @@ from uuid import uuid4
 from fastapi import Depends, FastAPI, Request
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-from app.api import chat, memory, mongodb, rag
+from app.api import chat, mcp_registry, memory, mongodb, rag
 from app.api.deps import require_internal_key
 from app.config import CHECKPOINT_DB
 from app.graph.builder import build_graph
@@ -52,6 +52,7 @@ app.include_router(chat.router)
 app.include_router(memory.router)
 app.include_router(rag.router)
 app.include_router(mongodb.router)
+app.include_router(mcp_registry.router)
 
 
 @app.get("/")

@@ -9,6 +9,15 @@ from langchain_core.messages import AIMessageChunk
 from pydantic import BaseModel, Field
 
 from app.config import CHAT_MODEL, MAX_MESSAGES
+from app.llm import (
+    LocalOnlyError,
+    active_provider_info,
+    assert_local_ready,
+    get_router_status,
+    is_local_provider,
+    llm_routing_context,
+    resolve_provider,
+)
 from app.logging_utils import get_logger, reset_log_context, set_log_context
 from app.mcp_client import call_tool
 from app.memory import commands, retriever
@@ -45,6 +54,8 @@ class ChatRequest(BaseModel):
     incognito: bool = False
     pinned_memories: list[dict] = Field(default_factory=list)
     allow_local_only_memories: bool = False
+    llm_provider: str = ""
+    local_only: bool = False
     resume_plan: bool = False
     approval_outcome: str = ""
 
@@ -56,6 +67,10 @@ class ResumePlanRequest(BaseModel):
     db_profile_id: str = "local"
     db_profile: DbProfileConfig | None = None
     dry_run: bool = False
+    incognito: bool | None = None
+    allow_local_only_memories: bool | None = None
+    llm_provider: str = ""
+    local_only: bool | None = None
     approval_outcome: str = "Approved and executed."
 
 
@@ -63,11 +78,22 @@ def sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+_ALLOWED_ARTIFACT_DIRS = (
+    (Path(__file__).resolve().parents[3] / "mcp-server" / "generated").resolve(),
+    (Path(__file__).resolve().parents[3] / "browser-mcp-server" / "screenshots").resolve(),
+)
+
+
 def read_artifact(artifact: dict | None) -> dict | None:
     """Turn the temp file into base64 for the gateway, then delete it."""
-    if not artifact:
+    if not artifact or not artifact.get("path"):
         return None
-    path = Path(artifact["path"])
+    path = Path(artifact["path"]).resolve()
+    if not any(root in path.parents for root in _ALLOWED_ARTIFACT_DIRS):
+        logger.warning("Blocked artifact read outside allowed output dirs", extra={"path": str(path)})
+        return None
+    if not path.is_file():
+        return None
     data = path.read_bytes()
     path.unlink(missing_ok=True)
     return {
@@ -110,14 +136,40 @@ async def run_turn(graph, body: ChatRequest):
         except Exception:
             logger.exception("Failed to register DB profile before chat turn", extra={"profile_id": profile_id})
 
+    if body.resume_plan:
+        existing_snap = await graph.aget_state(config)
+        existing_vals = existing_snap.values if existing_snap else {}
+        if not existing_vals.get("plan"):
+            yield sse("error", {"message": "No paused plan found for this thread to resume."})
+            return
+        if body.incognito is None:
+            body.incognito = bool(existing_vals.get("incognito"))
+        if body.allow_local_only_memories is None:
+            body.allow_local_only_memories = bool(existing_vals.get("allow_local_only_memories"))
+
+    # Hard Local-Only Privacy Routing: NEVER fall back to cloud LLM or cloud embeddings!
+    force_local = bool(
+        body.local_only
+        or body.allow_local_only_memories
+        or (body.db_profile and body.db_profile.policy == "local_only")
+    )
+    try:
+        resolved_provider = resolve_provider(body.llm_provider, local_only=force_local)
+        if force_local or is_local_provider(resolved_provider):
+            await asyncio.to_thread(assert_local_ready, resolved_provider)
+    except LocalOnlyError as exc:
+        yield sse("error", {"message": str(exc), "local_only_blocked": True})
+        return
+    llm_info = active_provider_info(resolved_provider, local_only=force_local)
+
     # Retrieve Long-Term Memory (never retrieve in Incognito, explicit memory cmds, or plan resume)
-    allow_local_only = bool(body.allow_local_only_memories)
+    allow_local_only = bool(body.allow_local_only_memories or force_local) and is_local_provider(resolved_provider)
     safe_pinned = [
         m for m in body.pinned_memories
         if isinstance(m, dict) and (allow_local_only or m.get("sensitivity") != "local_only")
     ]
     memories_used: list[dict] = []
-    trace = TurnTrace(user_id=body.user_id, thread_id=body.thread_id, model=CHAT_MODEL)
+    trace = TurnTrace(user_id=body.user_id, thread_id=body.thread_id, model=llm_info["model"])
     trace_token = set_current_trace(trace)
     if not body.incognito and not body.resume_plan and not commands.parse_memory_command(body.message):
         t_ltm = trace.now_ms()
@@ -164,6 +216,8 @@ async def run_turn(graph, body: ChatRequest):
     log_tokens = set_log_context(thread_id=body.thread_id)
     last_node_end_ms = trace.now_ms()
     active_node = "router"
+    llm_ctx = llm_routing_context(provider=resolved_provider, local_only=force_local)
+    llm_ctx.__enter__()
     try:
         async for mode, payload in graph.astream(
             inputs, config, stream_mode=["messages", "updates", "custom"]
@@ -231,7 +285,7 @@ async def run_turn(graph, body: ChatRequest):
                     text = str(update["messages"][-1].text)
                     if text:
                         yield sse("token", {"text": text})
-                elif node in ("document", "image", "calculate", "database", "synthesizer"):
+                elif node in ("document", "image", "calculate", "database", "sql", "synthesizer"):
                     text = str(update["messages"][-1].text)
                     yield sse("token", {"text": text})
                 elif node == "memory":
@@ -240,7 +294,13 @@ async def run_turn(graph, body: ChatRequest):
                         yield sse("token", {"text": text})
 
         state = (await graph.aget_state(config)).values
-        artifact = await asyncio.to_thread(read_artifact, state.get("artifact"))
+        raw_artifact = state.get("artifact")
+        artifact = await asyncio.to_thread(read_artifact, raw_artifact)
+        if raw_artifact:
+            try:
+                await graph.aupdate_state(config, {"artifact": None})
+            except Exception:
+                pass
         used_refs = [
             {
                 "memory_id": m["memory_id"],
@@ -272,8 +332,11 @@ async def run_turn(graph, body: ChatRequest):
                 "summarized_now": state.get("memory_updated", False),
             },
             "nodes_executed": nodes,
+            "llm_info": llm_info,
             "trace": trace.finalize(),
         })
+    except LocalOnlyError as exc:
+        yield sse("error", {"message": str(exc), "local_only_blocked": True, "trace": trace.finalize()})
     except Exception as exc:
         logger.exception("Chat stream failed")
         trace.add_span(
@@ -284,8 +347,14 @@ async def run_turn(graph, body: ChatRequest):
         )
         yield sse("error", {"message": "Something went wrong while answering.", "trace": trace.finalize()})
     finally:
+        llm_ctx.__exit__(None, None, None)
         reset_current_trace(trace_token)
         reset_log_context(log_tokens)
+
+
+@router.get("/llm/status")
+async def llm_status():
+    return await asyncio.to_thread(get_router_status)
 
 
 @router.post("/chat/stream")
@@ -303,6 +372,10 @@ async def resume_plan(body: ResumePlanRequest, request: Request):
         db_profile_id=body.db_profile_id,
         db_profile=body.db_profile,
         dry_run=body.dry_run,
+        incognito=bool(body.incognito) if body.incognito is not None else False,
+        allow_local_only_memories=bool(body.allow_local_only_memories) if body.allow_local_only_memories is not None else False,
+        llm_provider=body.llm_provider,
+        local_only=bool(body.local_only) if body.local_only is not None else False,
         resume_plan=True,
         approval_outcome=body.approval_outcome,
     )

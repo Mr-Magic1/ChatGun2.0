@@ -27,7 +27,8 @@ async def router(state: ChatState) -> dict:
         }
 
     names = ", ".join(f["name"] for f in state.get("files", [])) or "none"
-    last = str(state["messages"][-1].text)
+    msgs = state.get("messages") or []
+    last = str(msgs[-1].text) if msgs else ""
 
     # Fast deterministic path for explicit "Remember that..." / "Forget..." commands
     if commands.parse_memory_command(last):

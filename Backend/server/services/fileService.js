@@ -148,10 +148,15 @@ export async function addUploadedFile(userId, upload) {
     });
     return { file, reused: false, duplicate_of: null };
   } catch (err) {
-    await removeVectors(userId, fileId);
+    try {
+      await removeVectors(userId, fileId);
+    } catch (vecErr) {
+      console.warn("Vector cleanup failed after upload error:", vecErr.message);
+    }
     if (err.code !== 11000) throw err;
     const dup = await File.findOne({ userId, sha256 });
-    return { file: dup, reused: true, duplicate_of: dup?.filename || null };
+    if (!dup) throw err;
+    return { file: dup, reused: true, duplicate_of: dup.filename || null };
   }
 }
 
@@ -277,7 +282,13 @@ export function listFiles(userId) {
 
 export async function removeFile(userId, fileId) {
   const file = await findFile(userId, fileId);
-  if (file.source === "uploaded") await removeVectors(userId, fileId);
+  if (file.source === "uploaded") {
+    try {
+      await removeVectors(userId, fileId);
+    } catch (err) {
+      console.warn("AI vector delete skipped while removing file:", err.message);
+    }
+  }
   await deleteCloudFile(file.storagePath);
   await Thread.updateMany({ userId }, { $pull: { fileIds: fileId } });
   await File.deleteOne({ userId, fileId });

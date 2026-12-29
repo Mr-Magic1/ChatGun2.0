@@ -31,6 +31,7 @@ BLOCKED_FOR_LLM = frozenset(
     {
         "execute_approved_write",
         "rollback_approved_write",
+        "reject_pending_write",
         "register_connection_profile",
         "remove_connection_profile",
         "configure_atlas_api_credentials",

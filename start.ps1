@@ -12,11 +12,25 @@ $ServerDir = Join-Path $Root "Backend\server"
 $FrontendDir = Join-Path $Root "Frontend"
 $ToolsMcp = Join-Path $Root "Backend\mcp-server\server.py"
 $MongoMcp = Join-Path $Root "Backend\mongodb-mcp-server\server.py"
+$SqlMcp = Join-Path $Root "Backend\sql-mcp-server\server.py"
+$GithubMcp = Join-Path $Root "Backend\github-mcp-server\server.py"
+$WorkspaceMcp = Join-Path $Root "Backend\workspace-mcp-server\server.py"
+$BrowserMcp = Join-Path $Root "Backend\browser-mcp-server\server.py"
+$WebMcp = Join-Path $Root "Backend\web-mcp-server\server.py"
+$CommsMcp = Join-Path $Root "Backend\comms-mcp-server\server.py"
+$LtmMcp = Join-Path $Root "Backend\memory-mcp-server\server.py"
 
 $RequiredPaths = @(
     (Join-Path $AiDir "main.py"),
     $ToolsMcp,
     $MongoMcp,
+    $SqlMcp,
+    $GithubMcp,
+    $WorkspaceMcp,
+    $BrowserMcp,
+    $WebMcp,
+    $CommsMcp,
+    $LtmMcp,
     (Join-Path $ServerDir "package.json"),
     (Join-Path $FrontendDir "package.json")
 )
@@ -111,11 +125,6 @@ function Stop-ProcessGracefully {
         [int]$GraceMs = 2000
     )
     if ($null -eq $Proc -or $Proc.HasExited) { return }
-    try {
-        # Request graceful close first so uvicorn lifespan can shut down MCP workers
-        $Proc.CloseMainWindow() | Out-Null
-        if ($Proc.WaitForExit($GraceMs)) { return }
-    } catch {}
     try {
         & taskkill.exe /PID $Proc.Id /T /F 2>$null | Out-Null
     } catch {}
@@ -237,16 +246,30 @@ if ($MongoUp) {
     Write-Host "MongoDB          : WARNING - 127.0.0.1:27017 is not reachable." -ForegroundColor Yellow
     Write-Host "                   Start local MongoDB if you use localhost MONGO_URI." -ForegroundColor Yellow
 }
-Write-Host "AI Service       : http://127.0.0.1:8000/docs  (persistent MCP pool: Tools & MongoDB)"
+Write-Host "AI Service       : http://127.0.0.1:8000/docs  (MCP pool: 9 built-in servers)"
 Write-Host "Express Gateway  : http://localhost:3000"
 Write-Host "Frontend UI      : http://localhost:5173"
 Write-Host ""
 
+$BusyPorts = @()
+foreach ($Port in @(8000, 3000, 5173)) {
+    if (Test-TcpPort -HostName "127.0.0.1" -Port $Port -TimeoutMs 350) {
+        $BusyPorts += $Port
+    }
+}
+if ($BusyPorts.Count -gt 0) {
+    Write-Host ("WARNING: Port(s) already in use: {0}. Stop existing ChatGun processes first or run .\start.ps1 -CheckOnly." -f ($BusyPorts -join ", ")) -ForegroundColor Yellow
+}
+
 if ($SeparateWindows) {
+    $AiDirEsc = $AiDir.Replace("'", "''")
+    $ServerDirEsc = $ServerDir.Replace("'", "''")
+    $FrontendDirEsc = $FrontendDir.Replace("'", "''")
+    $PythonEsc = $PythonExe.Replace("'", "''")
     $AiReloadFlag = if ($NoReload) { "" } else { " --reload" }
-    $AiWindowCmd = "Set-Location -LiteralPath '$AiDir'; `$env:PYTHONUNBUFFERED='1'; & '$PythonExe' -m uvicorn main:app --host 127.0.0.1 --port 8000$AiReloadFlag"
-    $ServerWindowCmd = "Set-Location -LiteralPath '$ServerDir'; $ServerCmdText"
-    $FrontendWindowCmd = "Set-Location -LiteralPath '$FrontendDir'; npm run dev"
+    $AiWindowCmd = "Set-Location -LiteralPath '$AiDirEsc'; `$env:PYTHONUNBUFFERED='1'; & '$PythonEsc' -m uvicorn main:app --host 127.0.0.1 --port 8000$AiReloadFlag"
+    $ServerWindowCmd = "Set-Location -LiteralPath '$ServerDirEsc'; $ServerCmdText"
+    $FrontendWindowCmd = "Set-Location -LiteralPath '$FrontendDirEsc'; npm run dev"
 
     Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoExit", "-Command", $AiWindowCmd) | Out-Null
     Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoExit", "-Command", $ServerWindowCmd) | Out-Null
@@ -256,7 +279,8 @@ if ($SeparateWindows) {
     exit 0
 }
 
-$LogDir = Join-Path $env:TEMP "chatgun-logs"
+$RunStamp = "{0}-{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss-fff"), $PID
+$LogDir = Join-Path $env:TEMP "chatgun-logs\run-$RunStamp"
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 
 $env:PYTHONUNBUFFERED = "1"
@@ -307,8 +331,12 @@ function Open-TailReader {
 
 try {
     foreach ($Svc in $Services) {
-        if (Test-Path -LiteralPath $Svc.OutLog) { Remove-Item -LiteralPath $Svc.OutLog -Force }
-        if (Test-Path -LiteralPath $Svc.ErrLog) { Remove-Item -LiteralPath $Svc.ErrLog -Force }
+        if (Test-Path -LiteralPath $Svc.OutLog) {
+            try { Remove-Item -LiteralPath $Svc.OutLog -Force } catch {}
+        }
+        if (Test-Path -LiteralPath $Svc.ErrLog) {
+            try { Remove-Item -LiteralPath $Svc.ErrLog -Force } catch {}
+        }
 
         $Proc = Start-Process `
             -FilePath $Svc.Exe `
@@ -359,6 +387,22 @@ try {
 
         $Exited = @($Processes | Where-Object { $_.Process.HasExited })
         if ($Exited.Count -gt 0) {
+            # Drain final output lines written right before process exit
+            Start-Sleep -Milliseconds 150
+            foreach ($Item in $Readers) {
+                if ($null -eq $Item.Reader -and (Test-Path -LiteralPath $Item.Path)) {
+                    try { $Item.Reader = Open-TailReader -FilePath $Item.Path } catch {}
+                }
+                if ($null -ne $Item.Reader) {
+                    while ($null -ne ($Line = $Item.Reader.ReadLine())) {
+                        if ($Item.IsErr -and $Line -match "(?i)\b(error|traceback|exception|fatal|syntaxerror|typeerror|referenceerror)\b") {
+                            Write-Host ("[{0}] {1}" -f $Item.Name, $Line) -ForegroundColor Red
+                        } else {
+                            Write-Host ("[{0}] {1}" -f $Item.Name, $Line) -ForegroundColor $Item.Color
+                        }
+                    }
+                }
+            }
             foreach ($Dead in $Exited) {
                 Write-Host ("[{0}] exited with code {1}." -f $Dead.Name, $Dead.Process.ExitCode) -ForegroundColor Red
             }

@@ -90,7 +90,8 @@ async function syncVectorDelete(userId, memoryId) {
 
 export async function listMemories(userId, query = {}) {
   const filter = { userId };
-  if (!query.include_superseded) filter.supersededBy = null;
+  const includeSuperseded = query.include_superseded === true || query.include_superseded === "true";
+  if (!includeSuperseded) filter.supersededBy = null;
   if (query.type && VALID_TYPES.has(query.type)) filter.type = query.type;
   if (query.scope && query.scope !== "all") filter.scope = String(query.scope);
   if (query.sensitivity && VALID_SENSITIVITY.has(query.sensitivity)) {
@@ -119,6 +120,13 @@ export async function createMemory(userId, input) {
   const sensitivity = VALID_SENSITIVITY.has(input?.sensitivity) ? input.sensitivity : "standard";
   const confidence = Math.min(1, Math.max(0, Number(input?.confidence ?? 0.8)));
 
+  let expiresAt = null;
+  if (input?.expires_at) {
+    const d = new Date(input.expires_at);
+    if (Number.isNaN(d.getTime())) throw new HttpError(400, "Invalid expires_at date.");
+    expiresAt = d;
+  }
+
   const doc = await Memory.create({
     memoryId: crypto.randomUUID().replace(/-/g, ""),
     userId,
@@ -131,7 +139,7 @@ export async function createMemory(userId, input) {
     pinned: Boolean(input?.pinned),
     sourceThreadId: input?.source_thread_id || null,
     sourceMessageId: input?.source_message_id || null,
-    expiresAt: input?.expires_at ? new Date(input.expires_at) : null,
+    expiresAt,
   });
 
   await syncVectorUpsert(doc);
@@ -164,7 +172,13 @@ export async function updateMemory(userId, memoryId, patch) {
     if (Number.isFinite(c)) doc.confidence = Math.min(1, Math.max(0, c));
   }
   if (patch?.expires_at !== undefined) {
-    doc.expiresAt = patch.expires_at ? new Date(patch.expires_at) : null;
+    if (!patch.expires_at) {
+      doc.expiresAt = null;
+    } else {
+      const d = new Date(patch.expires_at);
+      if (Number.isNaN(d.getTime())) throw new HttpError(400, "Invalid expires_at date.");
+      doc.expiresAt = d;
+    }
   }
 
   await doc.save();

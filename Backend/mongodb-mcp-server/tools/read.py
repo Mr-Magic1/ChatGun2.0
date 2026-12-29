@@ -279,8 +279,20 @@ def aggregate_read_only(
 
     max_limit = get_max_query_limit(profile_id)
     safe_limit = max(1, min(max_limit, limit))
-    has_limit = any("$limit" in stage for stage in pipeline)
-    effective_pipeline = pipeline if has_limit else [*pipeline, {"$limit": safe_limit}]
+    effective_pipeline = []
+    has_limit = False
+    for stage in pipeline:
+        if isinstance(stage, dict) and "$limit" in stage:
+            has_limit = True
+            try:
+                clamped = max(1, min(max_limit, int(stage["$limit"])))
+            except (TypeError, ValueError):
+                clamped = safe_limit
+            effective_pipeline.append({**stage, "$limit": clamped})
+        else:
+            effective_pipeline.append(stage)
+    if not has_limit:
+        effective_pipeline.append({"$limit": safe_limit})
 
     results = list(get_db(db_name, profile_id)[coll_name].aggregate(effective_pipeline))
     return serialize_bson(

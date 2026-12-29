@@ -146,8 +146,18 @@ export function ApprovalsView({ onApprove, onReject, onRollback, onCountChange }
   };
 
   const pendingVisible = approvals.filter((a) => a.status === "pending");
-  const profilesSeen = Array.from(new Set(approvals.map((a) => a.profile_id || "local")));
-  const serversSeen = Array.from(new Set(approvals.map((a) => a.mcp_server || "mongodb")));
+  const profilesSeen = Array.from(
+    new Set([
+      ...approvals.map((a) => a.profile_id || "local"),
+      ...(profileFilter && profileFilter !== "all" ? [profileFilter] : []),
+    ])
+  );
+  const serversSeen = Array.from(
+    new Set([
+      ...approvals.map((a) => a.mcp_server || "mongodb"),
+      ...(serverFilter && serverFilter !== "all" ? [serverFilter] : []),
+    ])
+  );
 
   return (
     <div className="flex h-full flex-col bg-slate-50 dark:bg-slate-950">

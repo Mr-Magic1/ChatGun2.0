@@ -63,7 +63,7 @@ def _pptx(path, title, markdown):
         else:
             if not slides:
                 slides.append([title, []])
-            cleaned = text[2:] if kind == "bullet" else text
+            cleaned = text
             slides[-1][1].append(cleaned.replace("**", ""))
 
     deck = Presentation()

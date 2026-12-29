@@ -29,36 +29,51 @@ export async function streamChat(req, res) {
   const thread = await ensureThread(userId, req.body?.thread_id);
   const requestedProfile = String(req.body?.db_profile_id || "").trim().toLowerCase();
   const profileId = requestedProfile || thread.dbProfileId || "local";
-  if (requestedProfile && requestedProfile !== thread.dbProfileId) {
-    await Thread.updateOne(
-      { userId, threadId: thread.threadId },
-      { $set: { dbProfileId: profileId } }
-    );
-  }
   const incognito = Boolean(thread.incognito || req.body?.incognito === true);
-  if (req.body?.incognito === true && !thread.incognito) {
-    await Thread.updateOne(
-      { userId, threadId: thread.threadId },
-      { $set: { incognito: true } }
-    );
-  }
-  // Cloud LLM routes must NEVER receive local_only memories (Phase 5 Ollama sets this true when local).
-  const allowLocalOnlyMemories = false;
+  const requestedLocalOnly = req.body?.local_only === true;
+  const requestedProvider = String(req.body?.llm_provider || thread.llmProvider || "").trim().toLowerCase();
 
-  const [dbProfile, files, pinnedMemories, prevAssistant] = await Promise.all([
+  const [dbProfile, files, prevAssistant] = await Promise.all([
     resolveProfileForInternal(userId, profileId),
     listAttached(userId, thread.threadId),
-    incognito
-      ? Promise.resolve([])
-      : getPinnedForContext(userId, profileId, thread.threadId, {
-          includeLocalOnly: allowLocalOnlyMemories,
-        }),
     incognito
       ? Promise.resolve(null)
       : Message.findOne({ userId, threadId: thread.threadId, role: "assistant" })
           .sort({ createdAt: -1 })
           .select("content"),
   ]);
+
+  const localOnly = Boolean(
+    thread.localOnly ||
+      requestedLocalOnly ||
+      dbProfile?.policy === "local_only"
+  );
+  // Cloud LLM routes must NEVER receive local_only memories!
+  const allowLocalOnlyMemories = localOnly;
+  const pinnedMemories = incognito
+    ? []
+    : await getPinnedForContext(userId, profileId, thread.threadId, {
+        includeLocalOnly: allowLocalOnlyMemories,
+      });
+
+  if (requestedProfile && requestedProfile !== thread.dbProfileId) {
+    await Thread.updateOne(
+      { userId, threadId: thread.threadId },
+      { $set: { dbProfileId: profileId } }
+    );
+  }
+  if (req.body?.incognito === true && !thread.incognito) {
+    await Thread.updateOne(
+      { userId, threadId: thread.threadId },
+      { $set: { incognito: true } }
+    );
+  }
+  if (requestedLocalOnly && !thread.localOnly) {
+    await Thread.updateOne(
+      { userId, threadId: thread.threadId },
+      { $set: { localOnly: true } }
+    );
+  }
 
   const upstream = await ai.post(
     "/chat/stream",
@@ -73,6 +88,8 @@ export async function streamChat(req, res) {
       incognito,
       pinned_memories: pinnedMemories,
       allow_local_only_memories: allowLocalOnlyMemories,
+      local_only: localOnly,
+      llm_provider: requestedProvider,
       resume_plan: isResume,
       approval_outcome: String(req.body?.approval_outcome || ""),
     },
@@ -132,7 +149,7 @@ export async function streamChat(req, res) {
         });
         sendSse(res, "done", payload);
 
-        if (!isResume && !incognito && !memAction && data.route !== "memory" && message.length >= 8) {
+        if (!isResume && !incognito && !localOnly && !memAction && data.route !== "memory" && message.length >= 8) {
           const settings = await getMemorySettings(userId).catch(() => ({ auto_extract: true }));
           if (settings.auto_extract) {
             extractionJob = {

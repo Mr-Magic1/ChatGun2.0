@@ -179,13 +179,53 @@ export async function getFileStreamResponse(file, rangeHeader = null) {
 
   if (!file.cloudUrl) return null;
 
-  const response = await axios.get(file.cloudUrl, {
+  let response = await axios.get(file.cloudUrl, {
     responseType: "stream",
     timeout: 60000,
     headers: rangeHeader ? { Range: rangeHeader } : undefined,
     validateStatus: (status) =>
-      (status >= 200 && status < 300) || status === 404 || status === 416,
+      (status >= 200 && status < 300) ||
+      status === 401 ||
+      status === 403 ||
+      status === 404 ||
+      status === 416,
   });
+
+  // Fallback to a signed Cloudinary download URL if unsigned raw/PDF delivery returns 401/403
+  if ((response.status === 401 || response.status === 403) && String(file.storagePath || "").includes(":")) {
+    response.data?.destroy?.();
+    try {
+      const cloudinary = configureCloudinary();
+      const sepIndex = file.storagePath.indexOf(":");
+      const resourceType = file.storagePath.slice(0, sepIndex) || "raw";
+      const publicId = file.storagePath.slice(sepIndex + 1);
+      const ext = path.extname(file.filename || "").replace(/^\./, "") || file.fileType || "";
+      const signedUrl = cloudinary.utils.private_download_url(publicId, ext, {
+        resource_type: resourceType,
+        type: "upload",
+        expires_at: Math.floor(Date.now() / 1000) + 300,
+      });
+      response = await axios.get(signedUrl, {
+        responseType: "stream",
+        timeout: 60000,
+        headers: rangeHeader ? { Range: rangeHeader } : undefined,
+        validateStatus: (status) =>
+          (status >= 200 && status < 300) || status === 404 || status === 416,
+      });
+    } catch (signErr) {
+      const err = new Error(`Storage provider denied access to file (${response.status}).`);
+      err.status = 502;
+      console.error("Signed Cloudinary fallback failed:", signErr.message);
+      throw err;
+    }
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    response.data?.destroy?.();
+    const err = new Error(`Storage provider denied access to file (${response.status}).`);
+    err.status = 502;
+    throw err;
+  }
 
   if (response.status === 404) {
     response.data?.destroy?.();

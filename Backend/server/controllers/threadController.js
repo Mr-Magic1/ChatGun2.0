@@ -106,6 +106,27 @@ export async function setIncognito(req, res) {
   });
 }
 
+export async function setPrivacy(req, res) {
+  const patch = {};
+  if (typeof req.body?.local_only === "boolean") patch.localOnly = req.body.local_only;
+  if (typeof req.body?.llm_provider === "string") {
+    const clean = req.body.llm_provider.trim().toLowerCase();
+    if (clean && !["gemini", "openai", "anthropic", "ollama", "lmstudio"].includes(clean)) {
+      throw new HttpError(400, "Unsupported llm_provider.");
+    }
+    patch.llmProvider = clean;
+  }
+  if (!Object.keys(patch).length) {
+    throw new HttpError(400, "Provide local_only and/or llm_provider.");
+  }
+  const thread = await ensureThread(req.userId, req.params.threadId);
+  await Thread.updateOne({ userId: req.userId, threadId: thread.threadId }, { $set: patch });
+  const updated = { ...formatThread(thread.toObject()) };
+  if ("localOnly" in patch) updated.local_only = patch.localOnly;
+  if ("llmProvider" in patch) updated.llm_provider = patch.llmProvider;
+  res.json({ success: true, thread: updated });
+}
+
 export async function attachFiles(req, res) {
   attachedResponse(res, await files.attachFiles(req.userId, req.params.threadId, req.body?.file_ids));
 }

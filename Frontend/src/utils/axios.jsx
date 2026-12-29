@@ -259,29 +259,45 @@ export async function streamChatMessage(
     dbProfileId = "local",
     dryRun = false,
     incognito = false,
+    localOnly = false,
+    llmProvider = "",
     resumePlan = false,
     approvalOutcome = "",
   } = {}
 ) {
   const startedAt = performance.now();
-  const headers = { "Content-Type": "application/json" };
-  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
   const endpoint = resumePlan ? "/api/chat/plan/resume" : "/api/chat/stream";
-  const response = await fetch(`${SERVER_URL}${endpoint}`, {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify({
-      message,
-      thread_id: threadId,
-      db_profile_id: dbProfileId || "local",
-      dry_run: Boolean(dryRun),
-      incognito: Boolean(incognito),
-      resume_plan: Boolean(resumePlan),
-      approval_outcome: approvalOutcome,
-    }),
-    signal,
+  const bodyJson = JSON.stringify({
+    message,
+    thread_id: threadId,
+    db_profile_id: dbProfileId || "local",
+    dry_run: Boolean(dryRun),
+    incognito: Boolean(incognito),
+    local_only: Boolean(localOnly),
+    llm_provider: llmProvider || "",
+    resume_plan: Boolean(resumePlan),
+    approval_outcome: approvalOutcome,
   });
+  const doFetch = (token) => {
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return fetch(`${SERVER_URL}${endpoint}`, {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: bodyJson,
+      signal,
+    });
+  };
+  let response = await doFetch(accessToken);
+  if (response.status === 401) {
+    const nextToken = await refreshAccessToken();
+    if (nextToken) {
+      response = await doFetch(nextToken);
+    } else {
+      authExpiredListener?.();
+    }
+  }
 
   if (!response.ok || !response.body) {
     let errMsg = `Request failed (${response.status})`;
@@ -296,7 +312,7 @@ export async function streamChatMessage(
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         timestamp: new Date().toLocaleTimeString(),
         method: "POST",
-        url: "/api/chat/stream",
+        url: endpoint,
         status: response.status,
         durationMs: Math.round(performance.now() - startedAt),
         ok: false,
@@ -344,7 +360,7 @@ export async function streamChatMessage(
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           timestamp: new Date().toLocaleTimeString(),
           method: "POST",
-          url: "/api/chat/stream",
+          url: endpoint,
           status: "ABORT",
           durationMs: Math.round(performance.now() - startedAt),
           ok: false,
@@ -362,11 +378,11 @@ export async function streamChatMessage(
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       timestamp: new Date().toLocaleTimeString(),
       method: "POST",
-      url: "/api/chat/stream",
+      url: endpoint,
       status: 200,
       durationMs: Math.round(performance.now() - startedAt),
       ok: true,
-      summary: summarizeApiEvent("POST", "/api/chat/stream", donePayload),
+      summary: summarizeApiEvent("POST", endpoint, donePayload),
       details: donePayload.debug_flow || null,
     });
   }
@@ -727,6 +743,116 @@ export async function fetchTraces(limit = 30) {
 export async function fetchTraceRollup() {
   const { data } = await api.get("/api/traces/rollup");
   return data.months || [];
+}
+
+export async function fetchMcpServers() {
+  const { data } = await api.get("/api/mcp/servers");
+  return data.servers || [];
+}
+
+export async function createMcpServer(payload) {
+  const { data } = await api.post("/api/mcp/servers", payload);
+  return data.server;
+}
+
+export async function updateMcpServer(serverId, patch) {
+  const { data } = await api.patch(`/api/mcp/servers/${encodeURIComponent(serverId)}`, patch);
+  return data.server;
+}
+
+export async function deleteMcpServer(serverId) {
+  const { data } = await api.delete(`/api/mcp/servers/${encodeURIComponent(serverId)}`);
+  return data;
+}
+
+export async function pingMcpServer(serverId) {
+  const { data } = await api.post(`/api/mcp/servers/${encodeURIComponent(serverId)}/ping`);
+  return data;
+}
+
+export async function restartMcpServer(serverId) {
+  const { data } = await api.post(`/api/mcp/servers/${encodeURIComponent(serverId)}/restart`);
+  return data;
+}
+
+export async function fetchMcpServerTools(serverId) {
+  const { data } = await api.get(`/api/mcp/servers/${encodeURIComponent(serverId)}/tools`);
+  return data.tools || [];
+}
+
+export async function fetchMcpServerAudit(serverId, limit = 20) {
+  const { data } = await api.get(`/api/mcp/servers/${encodeURIComponent(serverId)}/audit`, {
+    params: { limit },
+  });
+  return data.entries || [];
+}
+
+export async function fetchPlaybooks() {
+  const { data } = await api.get("/api/playbooks");
+  return data.playbooks || [];
+}
+
+export async function createPlaybook(payload) {
+  const { data } = await api.post("/api/playbooks", payload);
+  return data.playbook;
+}
+
+export async function updatePlaybook(playbookId, patch) {
+  const { data } = await api.patch(`/api/playbooks/${encodeURIComponent(playbookId)}`, patch);
+  return data.playbook;
+}
+
+export async function deletePlaybook(playbookId) {
+  const { data } = await api.delete(`/api/playbooks/${encodeURIComponent(playbookId)}`);
+  return data;
+}
+
+export async function startPlaybookRun(playbookId, payload) {
+  const { data } = await api.post(`/api/playbooks/${encodeURIComponent(playbookId)}/runs`, payload);
+  return data;
+}
+
+export async function updatePlaybookRun(playbookId, runId, patch) {
+  const { data } = await api.patch(
+    `/api/playbooks/${encodeURIComponent(playbookId)}/runs/${encodeURIComponent(runId)}`,
+    patch
+  );
+  return data.playbook;
+}
+
+export async function fetchSchedules() {
+  const { data } = await api.get("/api/schedules");
+  return data.schedules || [];
+}
+
+export async function createSchedule(payload) {
+  const { data } = await api.post("/api/schedules", payload);
+  return data.schedule;
+}
+
+export async function updateSchedule(scheduleId, patch) {
+  const { data } = await api.patch(`/api/schedules/${encodeURIComponent(scheduleId)}`, patch);
+  return data.schedule;
+}
+
+export async function deleteSchedule(scheduleId) {
+  const { data } = await api.delete(`/api/schedules/${encodeURIComponent(scheduleId)}`);
+  return data;
+}
+
+export async function runScheduleNow(scheduleId) {
+  const { data } = await api.post(`/api/schedules/${encodeURIComponent(scheduleId)}/run`);
+  return data.schedule;
+}
+
+export async function fetchLlmStatus() {
+  const { data } = await api.get("/api/settings/llm");
+  return data;
+}
+
+export async function setThreadPrivacy(threadId, payload) {
+  const { data } = await api.patch(`/api/threads/${encodeURIComponent(threadId)}/privacy`, payload);
+  return data.thread;
 }
 
 export default api;

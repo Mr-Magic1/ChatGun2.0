@@ -5,9 +5,11 @@ Uses HTTP Digest authentication with Atlas Programmatic API keys:
 - Or Vault keys pushed by the server internally into `configure_atlas_credentials(...)`
   (never exposed to the LLM).
 """
+import ipaddress
 import os
 import re
 from typing import Any
+from urllib.parse import quote
 
 import requests
 from requests.auth import HTTPDigestAuth
@@ -18,7 +20,31 @@ ATLAS_TIMEOUT = 20
 
 _runtime_creds: dict[str, str] = {}
 _PROJECT_ID_RE = re.compile(r"^[a-fA-F0-9]{24}$")
-_CIDR_OR_IP_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?$")
+_CLUSTER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_PROCESS_ID_RE = re.compile(r"^[A-Za-z0-9.\-]+:\d{1,5}$")
+
+
+def _validate_cidr_or_ip(entry: str) -> str:
+    clean = (entry or "").strip()
+    try:
+        ipaddress.ip_network(clean, strict=False)
+    except ValueError:
+        raise ValueError("entry must be a valid IPv4/IPv6 address or CIDR block (e.g. '203.0.113.10/32').")
+    return clean
+
+
+def _validate_cluster_name(cluster_name: str) -> str:
+    name = (cluster_name or "").strip()
+    if not _CLUSTER_NAME_RE.match(name):
+        raise ValueError("Invalid Atlas cluster_name.")
+    return name
+
+
+def _validate_process_id(process_id: str) -> str:
+    pid = (process_id or "").strip()
+    if not _PROCESS_ID_RE.match(pid):
+        raise ValueError("process_id must match 'hostname:port'.")
+    return pid
 
 
 def configure_atlas_credentials(
@@ -135,10 +161,8 @@ def list_clusters(project_id: str | None = None) -> dict[str, Any]:
 
 
 def get_cluster_status(cluster_name: str, project_id: str | None = None) -> dict[str, Any]:
-    name = (cluster_name or "").strip()
-    if not name:
-        raise ValueError("cluster_name is required.")
-    data = _atlas_request("GET", f"/groups/{{project_id}}/clusters/{name}", project_id=project_id)
+    name = _validate_cluster_name(cluster_name)
+    data = _atlas_request("GET", f"/groups/{{project_id}}/clusters/{quote(name, safe='')}", project_id=project_id)
     if isinstance(data, dict) and data.get("configured") is False:
         return data
     return {
@@ -213,13 +237,11 @@ def performance_advisor(
     namespaces: str | None = None,
     project_id: str | None = None,
 ) -> dict[str, Any]:
-    pid = (process_id or "").strip()
-    if not pid:
-        raise ValueError("process_id (host:port from Atlas cluster processes) is required.")
+    pid = _validate_process_id(process_id)
     params = {"namespaces": namespaces.strip()} if namespaces and namespaces.strip() else None
     data = _atlas_request(
         "GET",
-        f"/groups/{{project_id}}/processes/{pid}/performanceAdvisor/suggestedIndexes",
+        f"/groups/{{project_id}}/processes/{quote(pid, safe=':')}/performanceAdvisor/suggestedIndexes",
         project_id=project_id,
         params=params,
     )
@@ -243,9 +265,7 @@ def build_add_ip_access_spec(
     project_id: str | None = None,
 ) -> tuple[str, str, dict[str, Any], dict[str, Any]]:
     proj = _require_config(project_id)
-    clean = (entry or "").strip()
-    if not _CIDR_OR_IP_RE.match(clean):
-        raise ValueError("entry must be a valid IPv4 address or CIDR block (e.g. '203.0.113.10/32').")
+    clean = _validate_cidr_or_ip(entry)
     payload = {"project_id": proj, "entry": clean, "comment": (comment or "").strip()[:120]}
     preview: dict[str, Any] = {"project_id": proj, "entry": clean, "comment": payload["comment"]}
     if clean == "0.0.0.0/0":
@@ -258,9 +278,7 @@ def build_remove_ip_access_spec(
     project_id: str | None = None,
 ) -> tuple[str, str, dict[str, Any], dict[str, Any]]:
     proj = _require_config(project_id)
-    clean = (entry or "").strip()
-    if not _CIDR_OR_IP_RE.match(clean):
-        raise ValueError("entry must be a valid IPv4 address or CIDR block.")
+    clean = _validate_cidr_or_ip(entry)
     payload = {"project_id": proj, "entry": clean}
     preview = {
         "project_id": proj,
@@ -280,10 +298,10 @@ def build_create_suggested_index_spec(
     import json
 
     proj = _require_config(project_id)
-    cname = (cluster_name or "").strip()
+    cname = _validate_cluster_name(cluster_name)
     db_name = (database or "").strip()
     coll_name = (collection or "").strip()
-    if not cname or not db_name or not coll_name:
+    if not db_name or not coll_name:
         raise ValueError("cluster_name, database, and collection are required.")
     keys = json.loads(keys_json)
     if not isinstance(keys, dict) or not keys:
@@ -311,9 +329,7 @@ def build_pause_resume_spec(
     project_id: str | None = None,
 ) -> tuple[str, str, dict[str, Any], dict[str, Any]]:
     proj = _require_config(project_id)
-    cname = (cluster_name or "").strip()
-    if not cname:
-        raise ValueError("cluster_name is required.")
+    cname = _validate_cluster_name(cluster_name)
     action = "PAUSE" if paused else "RESUME"
     payload = {"project_id": proj, "cluster_name": cname, "paused": bool(paused)}
     preview = {
@@ -345,6 +361,7 @@ def execute_atlas_write(operation: str, payload: dict[str, Any]) -> dict[str, An
         return _atlas_request("DELETE", f"/groups/{{project_id}}/accessList/{encoded}", project_id=proj)  # type: ignore[return-value]
 
     if operation == "atlas_create_suggested_index":
+        cname = _validate_cluster_name(payload["cluster_name"])
         body = {
             "db": payload["database"],
             "collection": payload["collection"],
@@ -352,15 +369,16 @@ def execute_atlas_write(operation: str, payload: dict[str, Any]) -> dict[str, An
         }
         return _atlas_request(
             "POST",
-            f"/groups/{{project_id}}/clusters/{payload['cluster_name']}/index",
+            f"/groups/{{project_id}}/clusters/{quote(cname, safe='')}/index",
             project_id=proj,
             json_body=body,
         )  # type: ignore[return-value]
 
     if operation == "atlas_pause_resume_cluster":
+        cname = _validate_cluster_name(payload["cluster_name"])
         return _atlas_request(
             "PATCH",
-            f"/groups/{{project_id}}/clusters/{payload['cluster_name']}",
+            f"/groups/{{project_id}}/clusters/{quote(cname, safe='')}",
             project_id=proj,
             json_body={"paused": bool(payload["paused"])},
         )  # type: ignore[return-value]

@@ -12,6 +12,9 @@ const READ_ONLY_DB_TOOLS = new Set([
   "distinct_values",
   "list_collections",
   "list_databases",
+  "query_sql_read_only",
+  "query_data_file",
+  "list_sql_tables",
 ]);
 
 export function formatWidget(doc) {
@@ -40,14 +43,23 @@ export async function listWidgets(userId) {
 }
 
 export async function pinWidget(userId, input = {}) {
-  const source = input.source === "duckdb" ? "duckdb" : "mongodb";
+  const rawSource = String(input.source || "").toLowerCase();
   const toolName = String(input.tool_name || "").trim();
-  if (source === "mongodb" && toolName && !READ_ONLY_DB_TOOLS.has(toolName)) {
+  const isSqlTool = toolName === "query_sql_read_only" || toolName === "query_data_file" || toolName === "list_sql_tables";
+  const source = rawSource === "duckdb" || rawSource === "sql" || isSqlTool ? "duckdb" : "mongodb";
+  if (toolName && !READ_ONLY_DB_TOOLS.has(toolName)) {
     throw new HttpError(400, "Only read-only queries can be pinned to Dashboards.");
   }
   const title = String(input.title || toolName || "Pinned Query").trim().slice(0, 120);
   const snapshot = input.snapshot || {};
   const rows = Array.isArray(snapshot.rows) ? snapshot.rows.slice(0, 200) : [];
+  const queryArgs = input.query_args && typeof input.query_args === "object" ? input.query_args : {};
+  const derivedSql = String(input.sql || queryArgs.sql || "");
+  const derivedFileIds = Array.isArray(input.file_ids)
+    ? input.file_ids
+    : Array.isArray(queryArgs.file_ids)
+      ? queryArgs.file_ids
+      : [];
 
   const doc = await DashboardWidget.create({
     widgetId: crypto.randomUUID().replace(/-/g, ""),
@@ -60,9 +72,9 @@ export async function pinWidget(userId, input = {}) {
     yKey: String(input.y_key || ""),
     profileId: String(input.profile_id || "local").trim().toLowerCase() || "local",
     toolName,
-    queryArgs: input.query_args && typeof input.query_args === "object" ? input.query_args : {},
-    fileIds: Array.isArray(input.file_ids) ? input.file_ids : [],
-    sql: String(input.sql || ""),
+    queryArgs,
+    fileIds: derivedFileIds,
+    sql: derivedSql,
     snapshot: { ...snapshot, rows },
     lastRefreshedAt: new Date(),
   });
@@ -80,10 +92,7 @@ export async function refreshWidget(userId, widgetId) {
   if (!doc) throw new HttpError(404, "Widget not found.");
 
   let nextSnapshot = null;
-  if (doc.source === "duckdb") {
-    if (!doc.sql || !doc.fileIds?.length) {
-      throw new HttpError(400, "Widget has no saved DuckDB SQL query to refresh.");
-    }
+  if (doc.source === "duckdb" && doc.fileIds?.length && doc.sql) {
     const res = await queryRagTables(userId, {
       file_ids: doc.fileIds,
       sql: doc.sql,
@@ -104,11 +113,14 @@ export async function refreshWidget(userId, widgetId) {
       total_rows: rows.length,
       truncated: Boolean(res.truncated),
     };
+  } else if (doc.source === "duckdb" && !READ_ONLY_DB_TOOLS.has(doc.toolName)) {
+    throw new HttpError(400, "Widget has no saved DuckDB SQL query to refresh.");
   } else {
     if (!READ_ONLY_DB_TOOLS.has(doc.toolName)) {
       throw new HttpError(400, "Widget query is not an allowed read-only tool.");
     }
-    const dbProfile = await resolveProfileForInternal(userId, doc.profileId || "local");
+    const isSqlTool = doc.toolName === "query_sql_read_only" || doc.toolName === "query_data_file" || doc.toolName === "list_sql_tables";
+    const dbProfile = isSqlTool ? null : await resolveProfileForInternal(userId, doc.profileId || "local");
     try {
       const { data } = await ai.post("/db/query/rerun", {
         tool_name: doc.toolName,

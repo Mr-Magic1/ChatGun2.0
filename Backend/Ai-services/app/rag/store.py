@@ -55,11 +55,14 @@ def _pack_meta(user_id: str, file_id: str, c: dict, order: int) -> dict:
 
 
 def add(user_id: str, file_id: str, chunks: list[dict], vectors: list) -> None:
+    import hashlib
+
+    ns = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:8]
     delete(user_id, file_id)  # re-indexing replaces old chunks
     for i in range(0, len(chunks), BATCH):
         part = chunks[i : i + BATCH]
         _collection().add(
-            ids=[f"{file_id}:{i + j}" for j in range(len(part))],
+            ids=[f"{ns}:{file_id}:{i + j}" for j in range(len(part))],
             documents=[c["text"] for c in part],
             embeddings=vectors[i : i + BATCH],
             metadatas=[_pack_meta(user_id, file_id, c, i + j) for j, c in enumerate(part)],

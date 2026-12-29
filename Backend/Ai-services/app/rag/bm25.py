@@ -62,13 +62,16 @@ def _fts_query(query: str) -> str:
 
 
 def replace_file_chunks(user_id: str, file_id: str, chunks: list[dict[str, Any]]) -> None:
+    import hashlib
+
+    ns = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:8]
     with _LOCK:
         conn = _connect()
         try:
             conn.execute("DELETE FROM chunks_fts WHERE user_id = ? AND file_id = ?", (user_id, file_id))
             conn.execute("DELETE FROM chunks_meta WHERE user_id = ? AND file_id = ?", (user_id, file_id))
             for idx, c in enumerate(chunks):
-                cid = f"{file_id}:{idx}"
+                cid = f"{ns}:{file_id}:{idx}"
                 text = str(c.get("text") or "")
                 conn.execute(
                     "INSERT INTO chunks_fts (chunk_id, user_id, file_id, chunk_order, text) VALUES (?, ?, ?, ?, ?)",

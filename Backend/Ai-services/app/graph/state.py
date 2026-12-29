@@ -3,7 +3,7 @@ from typing import Annotated, Literal, TypedDict
 from langgraph.channels import UntrackedValue
 from langgraph.graph import MessagesState
 
-Route = Literal["chat", "document", "image", "calculate", "database", "memory", "plan"]
+Route = Literal["chat", "document", "image", "calculate", "database", "sql", "memory", "plan"]
 FileMode = Literal["none", "search", "whole"]
 
 

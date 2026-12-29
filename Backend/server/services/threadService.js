@@ -29,7 +29,11 @@ export async function findThread(userId, threadId) {
 // Library files stay; only the chat, its messages and its memory are removed
 export async function removeThread(userId, threadId) {
   await findThread(userId, threadId);
-  await ai.delete(`/memory/${encodeURIComponent(threadId)}`);
+  try {
+    await ai.delete(`/memory/${encodeURIComponent(threadId)}`);
+  } catch (err) {
+    console.warn("AI memory delete skipped while removing thread:", err.message);
+  }
   await Message.deleteMany({ userId, threadId });
   await Thread.deleteOne({ userId, threadId });
 }

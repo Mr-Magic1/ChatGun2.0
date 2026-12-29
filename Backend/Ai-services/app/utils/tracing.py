@@ -18,7 +18,10 @@ _PRICING_PER_1M: list[tuple[str, float, float]] = [
     ("pro", 1.25, 5.00),
 ]
 
-_SECRET_KEYS = ("password", "passwd", "token", "secret", "uri", "api_key", "apikey", "authorization")
+_SECRET_KEYS = (
+    "password", "passwd", "token", "secret", "uri", "api_key", "apikey",
+    "authorization", "private_key", "public_key", "fields_json",
+)
 
 
 def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
@@ -39,7 +42,9 @@ def sanitize_io(obj: Any, depth: int = 0) -> Any:
         out = {}
         for k, v in list(obj.items())[:15]:
             lk = str(k).lower()
-            if any(sk in lk for sk in _SECRET_KEYS):
+            if lk == "fields_json":
+                out[k] = "[REDACTED]"
+            elif any(sk in lk for sk in _SECRET_KEYS):
                 out[k] = "[REDACTED]"
             else:
                 out[k] = sanitize_io(v, depth + 1)

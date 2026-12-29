@@ -43,6 +43,8 @@ export function formatThread(doc) {
     title: doc.title,
     db_profile_id: doc.dbProfileId || "local",
     incognito: Boolean(doc.incognito),
+    local_only: Boolean(doc.localOnly),
+    llm_provider: doc.llmProvider || "",
     parent_thread_id: doc.parentThreadId || null,
     fork_from_message_id: doc.forkFromMessageId || null,
     branch_group_id: doc.branchGroupId || null,

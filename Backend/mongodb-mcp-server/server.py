@@ -608,6 +608,10 @@ async def atlas_add_ip_access(
     ctx: Context,
     comment: str = "",
     project_id: str | None = None,
+    user_id: str = "",
+    thread_id: str = "",
+    correlation_id: str = "",
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Add an IP or CIDR block to the Atlas Network Access list. REQUIRES HITL (0.0.0.0/0 is CRITICAL)."""
     db_name, coll_name, payload, preview = await asyncio.to_thread(
@@ -620,6 +624,10 @@ async def atlas_add_ip_access(
         coll_name=coll_name,
         payload=payload,
         preview=preview,
+        user_id=user_id,
+        thread_id=thread_id,
+        correlation_id=correlation_id,
+        dry_run=dry_run,
     )
 
 
@@ -628,6 +636,10 @@ async def atlas_remove_ip_access(
     entry: str,
     ctx: Context,
     project_id: str | None = None,
+    user_id: str = "",
+    thread_id: str = "",
+    correlation_id: str = "",
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Remove an IP or CIDR block from the Atlas Network Access list. REQUIRES HITL (HIGH risk)."""
     db_name, coll_name, payload, preview = await asyncio.to_thread(
@@ -640,6 +652,10 @@ async def atlas_remove_ip_access(
         coll_name=coll_name,
         payload=payload,
         preview=preview,
+        user_id=user_id,
+        thread_id=thread_id,
+        correlation_id=correlation_id,
+        dry_run=dry_run,
     )
 
 
@@ -651,6 +667,10 @@ async def atlas_create_suggested_index(
     keys_json: str,
     ctx: Context,
     project_id: str | None = None,
+    user_id: str = "",
+    thread_id: str = "",
+    correlation_id: str = "",
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Create a rolling index on an Atlas cluster via Admin API. REQUIRES HITL."""
     db_name, coll_name, payload, preview = await asyncio.to_thread(
@@ -668,6 +688,10 @@ async def atlas_create_suggested_index(
         coll_name=coll_name,
         payload=payload,
         preview=preview,
+        user_id=user_id,
+        thread_id=thread_id,
+        correlation_id=correlation_id,
+        dry_run=dry_run,
     )
 
 
@@ -677,6 +701,10 @@ async def atlas_pause_resume_cluster(
     paused: bool,
     ctx: Context,
     project_id: str | None = None,
+    user_id: str = "",
+    thread_id: str = "",
+    correlation_id: str = "",
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Pause or resume a MongoDB Atlas cluster. REQUIRES HITL (pausing is CRITICAL risk)."""
     db_name, coll_name, payload, preview = await asyncio.to_thread(
@@ -689,6 +717,10 @@ async def atlas_pause_resume_cluster(
         coll_name=coll_name,
         payload=payload,
         preview=preview,
+        user_id=user_id,
+        thread_id=thread_id,
+        correlation_id=correlation_id,
+        dry_run=dry_run,
     )
 
 
@@ -697,16 +729,16 @@ async def atlas_pause_resume_cluster(
 # ============================================================
 
 @mcp.tool(annotations=READ_ONLY)
-def list_pending_approvals(status: str = "pending", limit: int = 50) -> dict[str, Any]:
+def list_pending_approvals(status: str = "pending", limit: int = 50, user_id: str = "") -> dict[str, Any]:
     """List HITL write requests (status: 'pending', 'approved', 'rejected', 'executed', 'expired', or 'all'). Read-only."""
-    approvals = hitl.list_approvals(status=status, limit=limit)
+    approvals = hitl.list_approvals(status=status, limit=limit, user_id=user_id or None)
     return {"status_filter": status, "count": len(approvals), "approvals": approvals}
 
 
 @mcp.tool(annotations=READ_ONLY)
-def get_audit_log(limit: int = 25) -> dict[str, Any]:
+def get_audit_log(limit: int = 25, user_id: str = "") -> dict[str, Any]:
     """View the HITL audit log of MongoDB write requests, decisions, and executions. Read-only."""
-    entries = hitl.get_audit_log(limit=limit)
+    entries = hitl.get_audit_log(limit=limit, user_id=user_id or None)
     return {"count": len(entries), "entries": entries}
 
 
@@ -725,7 +757,7 @@ def reject_pending_write(
 @mcp.tool(annotations=WRITE_DESTRUCTIVE)
 def execute_approved_write(approval_id: str) -> dict[str, Any]:
     """Execute a queued MongoDB write ONLY after a human approved it out-of-band via UI or `approve_cli.py`."""
-    record = hitl.claim_approved_for_execution(approval_id)
+    record = hitl.claim_approved_for_execution(approval_id, expected_server="mongodb")
     has_snapshot = False
     try:
         if record["operation"].startswith("atlas_"):

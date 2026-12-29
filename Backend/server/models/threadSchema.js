@@ -8,6 +8,8 @@ const threadSchema = new mongoose.Schema(
     fileIds: { type: [String], default: [] }, // Files attached to this chat
     dbProfileId: { type: String, default: "local" },
     incognito: { type: Boolean, default: false },
+    localOnly: { type: Boolean, default: false },
+    llmProvider: { type: String, default: "" },
     parentThreadId: { type: String, default: null },
     forkFromMessageId: { type: String, default: null },
     branchGroupId: { type: String, default: null },

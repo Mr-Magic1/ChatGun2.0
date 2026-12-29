@@ -31,6 +31,34 @@ SERVERS: dict[str, dict[str, Any]] = {
         "transport": "stdio",
         "script": BACKEND_DIR / "mongodb-mcp-server" / "server.py",
     },
+    "sql": {
+        "transport": "stdio",
+        "script": BACKEND_DIR / "sql-mcp-server" / "server.py",
+    },
+    "github": {
+        "transport": "stdio",
+        "script": BACKEND_DIR / "github-mcp-server" / "server.py",
+    },
+    "workspace": {
+        "transport": "stdio",
+        "script": BACKEND_DIR / "workspace-mcp-server" / "server.py",
+    },
+    "browser": {
+        "transport": "stdio",
+        "script": BACKEND_DIR / "browser-mcp-server" / "server.py",
+    },
+    "web": {
+        "transport": "stdio",
+        "script": BACKEND_DIR / "web-mcp-server" / "server.py",
+    },
+    "comms": {
+        "transport": "stdio",
+        "script": BACKEND_DIR / "comms-mcp-server" / "server.py",
+    },
+    "ltm": {
+        "transport": "stdio",
+        "script": BACKEND_DIR / "memory-mcp-server" / "server.py",
+    },
 }
 
 DEFAULT_TOOLS_CACHE_TTL = float(os.getenv("MCP_TOOLS_CACHE_TTL_SECONDS", "300"))
@@ -99,6 +127,7 @@ class _ServerWorker:
         self._tools_cache: list[dict] | None = None
         self._tools_cached_at: float = 0.0
         self._last_ping_ok_at: float | None = None
+        self._last_ping_latency_ms: float | None = None
         self._started_once = False
 
     def is_running(self) -> bool:
@@ -134,6 +163,7 @@ class _ServerWorker:
 
     async def stop(self) -> None:
         if not self.is_running():
+            self._fail_queued(RuntimeError(f"MCP server '{self.server_name}' stopped"))
             return
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
@@ -146,7 +176,20 @@ class _ServerWorker:
                 await self._task
             except Exception:
                 pass
+        self._fail_queued(RuntimeError(f"MCP server '{self.server_name}' stopped"))
         self._connected = False
+
+    def _fail_queued(self, exc: Exception) -> None:
+        while not self._queue.empty():
+            try:
+                item = self._queue.get_nowait()
+                if not item.future.done():
+                    if item.kind == "stop":
+                        item.future.set_result(True)
+                    else:
+                        item.future.set_exception(exc)
+            except asyncio.QueueEmpty:
+                break
 
     def status(self) -> dict[str, Any]:
         cache_age = (
@@ -161,23 +204,43 @@ class _ServerWorker:
             "worker_running": self.is_running(),
             "tool_count": len(self._tools_cache) if self._tools_cache is not None else None,
             "tools_cache_age_s": cache_age,
+            "latency_ms": self._last_ping_latency_ms,
             "reconnects": self._reconnects,
             "last_error": self._last_error,
         }
+
+    async def _open_transport(self):
+        """Yield (read, write) for stdio or Streamable HTTP."""
+        transport = self.config.get("transport", "stdio")
+        if transport == "streamable_http":
+            from mcp.client.streamable_http import streamablehttp_client
+
+            url = str(self.config.get("url") or "").strip()
+            if not url:
+                raise ValueError(f"Missing URL for streamable_http server '{self.server_name}'")
+            headers = dict(self.config.get("headers") or {}) or None
+            return streamablehttp_client(url, headers=headers)
+
+        if self.config.get("script"):
+            cmd = sys.executable
+            args = [str(self.config["script"])]
+        else:
+            cmd = str(self.config.get("command") or "").strip()
+            args = [str(a) for a in (self.config.get("args") or [])]
+            if not cmd:
+                raise ValueError(f"Missing command/script for stdio server '{self.server_name}'")
+        env_extra = dict(self.config.get("env") or {})
+        merged_env = {**os.environ, **env_extra} if env_extra else None
+        params = StdioServerParameters(command=cmd, args=args, env=merged_env)
+        return stdio_client(params)
 
     async def _run(self) -> None:
         pending_req: _RpcRequest | None = None
         while True:
             try:
-                if self.config.get("transport") != "stdio":
-                    raise NotImplementedError(
-                        f"Transport '{self.config.get('transport')}' is not enabled yet for '{self.server_name}'."
-                    )
-                params = StdioServerParameters(
-                    command=sys.executable,
-                    args=[str(self.config["script"])],
-                )
-                async with stdio_client(params) as (read, write):
+                transport_cm = await self._open_transport()
+                async with transport_cm as streams:
+                    read, write = streams[0], streams[1]
                     async with ClientSession(read, write) as session:
                         await session.initialize()
                         self._connected = True
@@ -232,28 +295,38 @@ class _ServerWorker:
                                     )
                                     result = parse_tool_result(raw)
                                 elif req.kind == "ping":
+                                    t0 = time.perf_counter()
                                     await session.send_ping()
+                                    self._last_ping_latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                                     self._last_ping_ok_at = time.monotonic()
-                                    result = True
+                                    result = {"ok": True, "latency_ms": self._last_ping_latency_ms}
                                 else:
                                     raise ValueError(f"Unknown MCP RPC kind: {req.kind}")
 
                                 if not req.future.done():
                                     req.future.set_result(result)
-                            except (BrokenPipeError, ConnectionError, EOFError, OSError) as exc:
-                                self._connected = False
-                                self._last_error = str(exc)
-                                logger.warning(
-                                    "MCP transport dropped; reconnecting",
-                                    extra={"mcp_server": self.server_name, "error": str(exc)},
-                                )
-                                if req.kind in {"list_tools", "ping"}:
-                                    pending_req = req
-                                    break
-                                if not req.future.done():
-                                    req.future.set_exception(exc)
-                                break
                             except Exception as exc:
+                                err_name = type(exc).__name__
+                                err_msg = str(exc).lower()
+                                is_drop = (
+                                    isinstance(exc, (BrokenPipeError, ConnectionError, EOFError, OSError))
+                                    or err_name in {"ClosedResourceError", "BrokenResourceError", "EndOfStream"}
+                                    or "connection closed" in err_msg
+                                    or "closedresourceerror" in err_msg
+                                )
+                                if is_drop:
+                                    self._connected = False
+                                    self._last_error = str(exc)
+                                    logger.warning(
+                                        "MCP transport dropped; reconnecting",
+                                        extra={"mcp_server": self.server_name, "error": str(exc)},
+                                    )
+                                    if req.kind in {"list_tools", "ping"}:
+                                        pending_req = req
+                                        break
+                                    if not req.future.done():
+                                        req.future.set_exception(exc)
+                                    break
                                 if not req.future.done():
                                     req.future.set_exception(exc)
             except asyncio.CancelledError:
@@ -344,6 +417,57 @@ class McpManager:
 
     def status(self) -> dict[str, Any]:
         return {name: worker.status() for name, worker in self._workers.items()}
+
+    async def register_server(self, name: str, config: dict[str, Any]) -> dict[str, Any]:
+        clean = str(name or "").strip().lower()
+        if not clean:
+            raise ValueError("server_id is required")
+        builtins = {"tools", "mongodb", "sql", "github", "workspace", "browser", "web", "comms", "ltm"}
+        if clean in self._workers and clean not in builtins:
+            await self._workers[clean].stop()
+        if clean in builtins:
+            return self._workers[clean].status()
+        self._servers[clean] = dict(config)
+        worker = _ServerWorker(clean, self._servers[clean])
+        self._workers[clean] = worker
+        return worker.status()
+
+    async def remove_server(self, name: str) -> None:
+        clean = str(name or "").strip().lower()
+        if clean in {"tools", "mongodb", "sql", "github", "workspace", "browser", "web", "comms", "ltm"}:
+            raise ValueError("Cannot remove built-in MCP servers")
+        worker = self._workers.pop(clean, None)
+        self._servers.pop(clean, None)
+        if worker:
+            await worker.stop()
+
+    async def ping_server(self, name: str) -> dict[str, Any]:
+        worker = self._worker(name)
+        t0 = time.perf_counter()
+        try:
+            res = await worker.request("ping", timeout=15)
+            latency = res.get("latency_ms") if isinstance(res, dict) else round((time.perf_counter() - t0) * 1000.0, 1)
+            return {**worker.status(), "connected": True, "latency_ms": latency, "last_error": None}
+        except Exception as exc:
+            # Some stdio servers omit ping; fall back to list_tools health probe
+            try:
+                tools = await worker.request("list_tools", timeout=20, force_refresh=True)
+                latency = round((time.perf_counter() - t0) * 1000.0, 1)
+                worker._last_ping_latency_ms = latency
+                return {**worker.status(), "connected": True, "latency_ms": latency, "tool_count": len(tools), "last_error": None}
+            except Exception as inner:
+                return {**worker.status(), "connected": False, "latency_ms": None, "last_error": str(inner or exc)}
+
+    async def restart_server(self, name: str) -> dict[str, Any]:
+        worker = self._worker(name)
+        await worker.stop()
+        worker._queue = asyncio.Queue()
+        worker.ensure_started()
+        t0 = time.perf_counter()
+        tools = await worker.request("list_tools", timeout=25, force_refresh=True)
+        latency = round((time.perf_counter() - t0) * 1000.0, 1)
+        worker._last_ping_latency_ms = latency
+        return {**worker.status(), "connected": True, "latency_ms": latency, "tool_count": len(tools)}
 
 
 mcp_manager = McpManager()

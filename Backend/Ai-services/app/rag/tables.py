@@ -4,6 +4,7 @@ Structured spreadsheets are stored as queryable SQL tables in DuckDB instead
 of naive text chunks. All queries executed through `query_tables()` are
 strictly restricted to read-only SELECT/WITH/DESCRIBE/SUMMARIZE statements.
 """
+import hashlib
 import io
 import re
 import threading
@@ -22,7 +23,10 @@ DUCKDB_PATH = Path(DATA_DIR) / "tables.duckdb"
 _LOCK = threading.Lock()
 _SAFE_IDENT = re.compile(r"[^a-zA-Z0-9_]+")
 _FORBIDDEN_SQL = re.compile(
-    r"\b(?:INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|REPLACE|TRUNCATE|COPY|ATTACH|DETACH|EXPORT|IMPORT|PRAGMA|CALL|LOAD|INSTALL|READ_CSV|READ_CSV_AUTO|READ_PARQUET|READ_JSON|READ_JSON_AUTO|GLOB)\b",
+    r"\b(?:INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|REPLACE|TRUNCATE|COPY|ATTACH|DETACH|EXPORT|IMPORT|"
+    r"PRAGMA|CALL|LOAD|INSTALL|READ_CSV|READ_CSV_AUTO|READ_PARQUET|READ_JSON|READ_JSON_AUTO|"
+    r"READ_NDJSON|READ_NDJSON_AUTO|READ_TEXT|READ_BLOB|READ_XLSX|ST_READ|SQLITE_SCAN|POSTGRES_SCAN|"
+    r"GLOB|_RAG_TABLES|INFORMATION_SCHEMA|PG_CATALOG|DUCKDB_TABLES|DUCKDB_SCHEMAS|DUCKDB_VIEWS)\b",
     re.IGNORECASE,
 )
 
@@ -77,7 +81,7 @@ def register_tabular_file(
     if not frames:
         raise ValueError("Spreadsheet contains no non-empty tables or sheets.")
 
-    short_id = _sanitize_ident(file_id, "file")[:12]
+    short_id = hashlib.sha256(f"{user_id}:{file_id}".encode("utf-8")).hexdigest()[:12]
     registered: list[dict[str, Any]] = []
 
     with _LOCK:
@@ -234,6 +238,10 @@ def query_tables(user_id: str, file_ids: list[str], sql: str, limit: int = 100) 
     with _LOCK:
         conn = _connect()
         try:
+            try:
+                conn.execute("SET enable_external_access = false")
+            except Exception:
+                pass
             cur = conn.execute(cleaned)
             cols = [d[0] for d in cur.description] if cur.description else []
             rows = cur.fetchmany(max_rows)

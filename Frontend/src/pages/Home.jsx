@@ -14,7 +14,9 @@ import ThreadsSidebar from "../components/ThreadsSidebar.jsx";
 import StatusBadge from "../components/ui/StatusBadge.jsx";
 import { ApprovalsView, SettingsView, UpcomingView } from "../components/WorkspaceViews.jsx";
 import DashboardsPage from "./DashboardsPage.jsx";
+import McpRegistryPage from "./McpRegistryPage.jsx";
 import MemoryPage from "./MemoryPage.jsx";
+import PlaybooksPage from "./PlaybooksPage.jsx";
 import { useChatFiles } from "../hooks/useChatFiles.js";
 import { useTheme } from "../hooks/useTheme.js";
 import { useToast } from "../hooks/useToast.js";
@@ -22,6 +24,7 @@ import {
   approveDbWrite,
   checkHealth,
   createMemory,
+  createPlaybook,
   deleteGeneratedFile,
   deleteMemory,
   deleteThread,
@@ -30,6 +33,7 @@ import {
   fetchDbApprovals,
   fetchDbProfiles,
   fetchGeneratedFiles,
+  fetchLlmStatus,
   fetchThreadHistory,
   fetchThreads,
   forkThread,
@@ -43,6 +47,7 @@ import {
   rollbackDbWrite,
   setThreadDbProfile,
   setThreadIncognito,
+  setThreadPrivacy,
   streamChatMessage,
   uploadFileForRag,
 } from "../utils/axios.jsx";
@@ -137,8 +142,11 @@ export default function Home() {
   const [dbProfiles, setDbProfiles] = useState([]);
   const [activeDbProfileId, setActiveDbProfileId] = useState("local");
   const [activeThreadIncognito, setActiveThreadIncognito] = useState(false);
+  const [activeThreadLocalOnly, setActiveThreadLocalOnly] = useState(false);
+  const [llmStatus, setLlmStatus] = useState(null);
   const [activeBranches, setActiveBranches] = useState([]);
   const [focusMemoryId, setFocusMemoryId] = useState(null);
+  const [focusPlaybookId, setFocusPlaybookId] = useState(null);
   const [dryRun, setDryRun] = useState(false);
   const [backendOnline, setBackendOnline] = useState(null);
   const [previewFile, setPreviewFile] = useState(null);
@@ -150,6 +158,8 @@ export default function Home() {
   const [showFilesDesktop, setShowFilesDesktop] = useState(true);
   const [showDevFlow, setShowDevFlow] = useState(false);
   const streamAbortRef = useRef(null);
+  const openThreadSeqRef = useRef(0);
+  const activeUploadsRef = useRef(0);
 
   const refreshPendingCount = useCallback(async () => {
     try {
@@ -230,16 +240,19 @@ export default function Home() {
 
   const openThread = useCallback(
     async (threadId) => {
+      const seq = ++openThreadSeqRef.current;
       setActiveThreadId(threadId);
       setActiveView("chats");
       setLoadingThread(true);
       try {
         const data = await fetchThreadHistory(threadId);
+        if (seq !== openThreadSeqRef.current) return;
         const mapped = (data.messages || []).map(mapMessage);
         setMessages(mapped);
         setActiveThreadTitle(data.thread?.title || "Chat");
         setActiveDbProfileId(data.thread?.db_profile_id || "local");
         setActiveThreadIncognito(Boolean(data.thread?.incognito));
+        setActiveThreadLocalOnly(Boolean(data.thread?.local_only));
         setActiveBranches(data.branches || []);
         setMemoryCount(data.memory_message_count ?? (data.messages?.length || 0));
         setMemoryStats(data.memory || null);
@@ -248,6 +261,7 @@ export default function Home() {
         if (mapped.some((m) => m.pending_approvals?.length > 0)) {
           fetchDbApprovals("all", 100)
             .then((res) => {
+              if (seq !== openThreadSeqRef.current) return;
               const allApprovals = res.approvals || [];
               setPendingApprovalsCount(
                 allApprovals.filter((a) => a.status === "pending").length
@@ -272,12 +286,17 @@ export default function Home() {
             });
         }
       } catch {
+        if (seq !== openThreadSeqRef.current) return;
         setMessages([]);
         setActiveThreadTitle("New Chat");
+        setActiveDbProfileId("local");
+        setActiveThreadIncognito(false);
+        setActiveThreadLocalOnly(false);
+        setActiveBranches([]);
         setMemoryCount(0);
         setMemoryStats(null);
       } finally {
-        setLoadingThread(false);
+        if (seq === openThreadSeqRef.current) setLoadingThread(false);
       }
     },
     [rememberFiles]
@@ -334,6 +353,10 @@ export default function Home() {
       .then((list) => !cancelled && setDbProfiles(list))
       .catch(() => {});
 
+    fetchLlmStatus()
+      .then((info) => !cancelled && setLlmStatus(info))
+      .catch(() => {});
+
     fetchGeneratedFiles()
       .then((list) => {
         if (!cancelled) {
@@ -385,6 +408,7 @@ export default function Home() {
     setMessages([]);
     setActiveDbProfileId("local");
     setActiveThreadIncognito(false);
+    setActiveThreadLocalOnly(false);
     setActiveBranches([]);
     setActiveView("chats");
     setMobileTab("chat");
@@ -406,12 +430,127 @@ export default function Home() {
 
   const handleLogout = useCallback(async () => {
     await logoutAccount();
+    localStorage.removeItem(ACTIVE_THREAD_KEY);
     setAuthUser(null);
+    setActiveThreadId(createId());
+    setActiveThreadTitle("New Chat");
+    setActiveDbProfileId("local");
+    setActiveThreadIncognito(false);
+    setActiveThreadLocalOnly(false);
+    setActiveBranches([]);
+    setDbProfiles([]);
+    setPendingApprovalsCount(0);
+    setPreviewFile(null);
+    setSplitCitation(null);
     setMessages([]);
     setThreads([]);
     setFiles([]);
     toast("Signed out.", { tone: "info" });
   }, [toast]);
+
+  const handleToggleLocalOnly = useCallback(async () => {
+    const next = !activeThreadLocalOnly;
+    setActiveThreadLocalOnly(next);
+    if (messages.length > 0) {
+      try {
+        await setThreadPrivacy(activeThreadId, { local_only: next });
+      } catch {
+        // fallback persists on next turn
+      }
+    }
+    toast(
+      next
+        ? "Privacy Shield locked to Local-Only (fails closed if Ollama/LM Studio is offline)."
+        : "Switched back to default cloud LLM provider.",
+      { tone: next ? "success" : "info" }
+    );
+  }, [activeThreadId, activeThreadLocalOnly, messages.length, toast]);
+
+  const handleClearFocus = useCallback(() => setFocusMemoryId(null), []);
+  const handleClearPlaybookFocus = useCallback(() => setFocusPlaybookId(null), []);
+
+  const handleSaveAsPlaybook = useCallback(
+    async (assistantMsg) => {
+      const idx = messages.findIndex((m) => m.id === assistantMsg.id);
+      let promptText = "";
+      for (let i = idx - 1; i >= 0; i -= 1) {
+        if (messages[i].role === "user") {
+          promptText = messages[i].content || "";
+          break;
+        }
+      }
+      if (!promptText.trim()) {
+        toast("Could not locate the prompt for this turn.", { tone: "error" });
+        return;
+      }
+
+      // Auto-extract common reusable placeholders (dates, relative date ranges, collection names)
+      let tpl = promptText.trim();
+      const inputSchema = [];
+      const seen = new Set();
+      const addVar = (name, label, type, defaultValue) => {
+        if (seen.has(name)) return;
+        seen.add(name);
+        inputSchema.push({ name, label, type, default_value: defaultValue, required: true });
+      };
+
+      const isoDates = [...tpl.matchAll(/\b(\d{4}-\d{2}-\d{2})\b/g)];
+      if (isoDates.length >= 2) {
+        tpl = tpl.replace(isoDates[0][0], "{{start_date}}").replace(isoDates[1][0], "{{end_date}}");
+        addVar("start_date", "Start Date", "date", isoDates[0][1]);
+        addVar("end_date", "End Date", "date", isoDates[1][1]);
+      } else if (isoDates.length === 1) {
+        tpl = tpl.replace(isoDates[0][0], "{{target_date}}");
+        addVar("target_date", "Target Date", "date", isoDates[0][1]);
+      }
+      const relMatch = tpl.match(/\b(last\s+\d+\s+(?:day|week|month|year)s?)\b/i);
+      if (relMatch) {
+        tpl = tpl.replace(relMatch[0], "{{date_range}}");
+        addVar("date_range", "Date Range", "text", relMatch[1]);
+      }
+      const collMatch = tpl.match(/(\b(?:collection|table)\s+)([a-zA-Z_][a-zA-Z0-9_]*)\b/i);
+      if (collMatch) {
+        tpl = tpl.replace(collMatch[0], `${collMatch[1]}{{collection_name}}`);
+        addVar("collection_name", "Collection / Table", "text", collMatch[2]);
+      }
+
+      const requiredMcps = [
+        ...new Set(
+          (assistantMsg.plan_steps || [])
+            .map((s) => String(s.tool || "").toLowerCase())
+            .filter(Boolean)
+            .map((t) => (t === "database" ? "mongodb" : t === "document" || t === "image" ? "tools" : t))
+        ),
+      ];
+
+      try {
+        const created = await createPlaybook({
+          title: promptText.trim().slice(0, 60),
+          description: `Saved from ${assistantMsg.plan_steps?.length || 0}-step workflow in "${activeThreadTitle}"`,
+          prompt_template: tpl,
+          input_schema: inputSchema,
+          required_mcps: requiredMcps,
+          default_db_profile_id: activeDbProfileId || "local",
+          source_thread_id: activeThreadId,
+          source_message_id: assistantMsg.id,
+        });
+        toast(`Saved playbook "${created.title}".`, {
+          tone: "success",
+          duration: 5000,
+          action: {
+            label: "Open",
+            onClick: () => {
+              setFocusPlaybookId(created.playbook_id);
+              setActiveView("playbooks");
+            },
+          },
+        });
+      } catch (err) {
+        toast(getErrorMessage(err, "Could not save playbook."), { tone: "error" });
+      }
+    },
+    [activeDbProfileId, activeThreadId, activeThreadTitle, messages, toast]
+  );
 
   const handleAuthSuccess = useCallback(
     (user) => {
@@ -472,7 +611,8 @@ export default function Home() {
       image: "Generating image...",
       calculation: "Calculating...",
       rag: "Searching uploaded files...",
-      database: "Querying local MongoDB...",
+      database: "Querying MongoDB...",
+      sql: "Querying DuckDB / SQL...",
       memory: "Updating Long-Term Memory...",
       plan: "Planning multi-step execution...",
       chat: "Writing response...",
@@ -485,6 +625,7 @@ export default function Home() {
         dbProfileId: activeDbProfileId,
         dryRun,
         incognito: activeThreadIncognito,
+        localOnly: activeThreadLocalOnly,
         onStatus: ({ intent }) => {
           setMessages((prev) =>
             prev.map((m) =>
@@ -653,9 +794,13 @@ export default function Home() {
 
   const handleResumePlan = useCallback(async (pausedMsgId) => {
     if (sending) return;
-    const pausedMsg = messages.find((m) => m.id === pausedMsgId || m.plan_paused);
+    const pausedMsg =
+      messages.find((m) => m.id === pausedMsgId) ||
+      messages.find((m) => m.plan_paused);
     const seedSteps = (pausedMsg?.plan_steps || []).map((s) => ({ ...s }));
     const assistantMsgId = createId();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
     setMessages((prev) => [
       ...prev.map((m) => (m.plan_paused ? { ...m, plan_paused: false } : m)),
       {
@@ -674,8 +819,11 @@ export default function Home() {
       const data = await streamChatMessage("Resume plan", activeThreadId, {
         dbProfileId: activeDbProfileId,
         dryRun,
+        incognito: activeThreadIncognito,
+        localOnly: activeThreadLocalOnly,
         resumePlan: true,
         approvalOutcome: "Human approval resolved in UI.",
+        signal: controller.signal,
         onPlanEvent: (eventName, evtData) => {
           setMessages((prev) =>
             prev.map((m) => {
@@ -700,20 +848,65 @@ export default function Home() {
           );
         },
       });
-      if (data) {
+      if (data?.aborted) {
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId
-              ? { ...mapMessage({ message_id: assistantMsgId, role: "assistant", ...data }), isStreaming: false }
+              ? { ...m, content: m.content || "_Resume stopped._", isStreaming: false, isStopped: true }
               : m
           )
         );
+        return;
+      }
+      if (data) {
+        const finalContent = data.response || "Done.";
+        const mem = data.debug_flow?.memory || null;
+        if (mem) {
+          setMemoryCount(mem.total_messages ?? memoryCount);
+          setMemoryStats(mem);
+        }
+        if (data.trace) setLatestTrace(data.trace);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...mapMessage({
+                    ...data,
+                    message_id: data.assistant_message_id || assistantMsgId,
+                    role: "assistant",
+                    content: data.response || m.content || finalContent,
+                  }),
+                  isStreaming: false,
+                }
+              : m
+          )
+        );
+        upsertThreadLocally(activeThreadId, {
+          title: activeThreadTitle,
+          lastMessage: finalContent.replace(/\s+/g, " ").trim().slice(0, 220),
+          lastIntent: data.intent,
+          messageCount: mem?.total_messages,
+        });
+        if (data.pending_approvals?.length > 0) {
+          refreshPendingCount();
+          toast("Write action queued for HITL approval.", { tone: "warning" });
+        }
         if (data.file_id) {
           await loadFiles();
           toast(`Created ${data.display_name || data.file_name || "file"}.`, { tone: "success" });
         }
       }
     } catch (err) {
+      if (err?.name === "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? { ...m, content: m.content || "_Resume stopped._", isStreaming: false, isStopped: true }
+              : m
+          )
+        );
+        return;
+      }
       toast(getErrorMessage(err, "Could not resume plan."), { tone: "error" });
       setMessages((prev) =>
         prev.map((m) =>
@@ -721,9 +914,26 @@ export default function Home() {
         )
       );
     } finally {
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null;
+      }
       setSending(false);
     }
-  }, [activeDbProfileId, activeThreadId, dryRun, loadFiles, messages, sending, toast]);
+  }, [
+    activeDbProfileId,
+    activeThreadId,
+    activeThreadIncognito,
+    activeThreadLocalOnly,
+    activeThreadTitle,
+    dryRun,
+    loadFiles,
+    memoryCount,
+    messages,
+    refreshPendingCount,
+    sending,
+    toast,
+    upsertThreadLocally,
+  ]);
 
   const handleRegenerate = async (assistantMsgId) => {
     if (sending) return;
@@ -841,6 +1051,7 @@ export default function Home() {
     }));
     if (!items.length) return;
     setUploadQueue((prev) => [...prev, ...items]);
+    activeUploadsRef.current += 1;
     setUploading(true);
     try {
       for (const item of items) {
@@ -848,19 +1059,22 @@ export default function Home() {
       }
       await loadFiles();
     } finally {
-      setUploading(false);
+      activeUploadsRef.current = Math.max(0, activeUploadsRef.current - 1);
+      setUploading(activeUploadsRef.current > 0);
     }
   };
 
   const handleRetryUpload = async (itemId) => {
     const target = uploadQueue.find((q) => q.id === itemId);
     if (!target) return;
+    activeUploadsRef.current += 1;
     setUploading(true);
     try {
       await runSingleQueueUpload(target);
       await loadFiles();
     } finally {
-      setUploading(false);
+      activeUploadsRef.current = Math.max(0, activeUploadsRef.current - 1);
+      setUploading(activeUploadsRef.current > 0);
     }
   };
 
@@ -900,6 +1114,7 @@ export default function Home() {
     await deleteThread(threadId);
     const remaining = threads.filter((t) => t.thread_id !== threadId);
     setThreads(remaining);
+    setActiveBranches((prev) => prev.filter((b) => b.thread_id !== threadId));
     if (threadId === activeThreadId) {
       if (remaining.length > 0) await openThread(remaining[0].thread_id);
       else handleNewChat();
@@ -915,6 +1130,7 @@ export default function Home() {
       chatFiles.attached.filter((item) => item.file_id !== fileId)
     );
     if (previewFile?.file_id === fileId) setPreviewFile(null);
+    if (splitCitation?.file?.file_id === fileId) setSplitCitation(null);
     toast("File deleted.", { tone: "info" });
   };
 
@@ -933,21 +1149,23 @@ export default function Home() {
     );
   }, []);
 
+  const actorLabel = authUser?.email || authUser?.name || "ui-user";
+
   const handleApproveDbWrite = useCallback(
     async (approvalId, { confirmId, note }) => {
       const res = await approveDbWrite(approvalId, { confirmId, note });
       patchApprovalInMessages(approvalId, {
         status: res.status || "executed",
-        decided_by: "ui:demo-user",
+        decided_by: res.approval?.decided_by || `ui:${actorLabel}`,
         decision_note: note || "",
         has_snapshot: Boolean(res.has_snapshot),
         result: res.result ?? res,
       });
       refreshPendingCount();
-      toast("Approved & executed MongoDB write.", { tone: "success" });
+      toast("Approved & executed write action.", { tone: "success" });
       return res;
     },
-    [patchApprovalInMessages, refreshPendingCount, toast]
+    [actorLabel, patchApprovalInMessages, refreshPendingCount, toast]
   );
 
   const handleRejectDbWrite = useCallback(
@@ -955,14 +1173,14 @@ export default function Home() {
       const res = await rejectDbWrite(approvalId, note);
       patchApprovalInMessages(approvalId, {
         status: res.approval?.status || res.status || "rejected",
-        decided_by: res.approval?.decided_by || "ui:demo-user",
+        decided_by: res.approval?.decided_by || `ui:${actorLabel}`,
         decision_note: res.approval?.decision_note || note || "",
       });
       refreshPendingCount();
-      toast("Rejected pending MongoDB write.", { tone: "info" });
+      toast("Rejected pending write action.", { tone: "info" });
       return res;
     },
-    [patchApprovalInMessages, refreshPendingCount, toast]
+    [actorLabel, patchApprovalInMessages, refreshPendingCount, toast]
   );
 
   const handlePinWidget = useCallback(
@@ -1155,7 +1373,7 @@ export default function Home() {
       },
       {
         id: "view-mcp",
-        label: "Go to MCP Server Registry (Phase 5)",
+        label: "Go to MCP Server Registry",
         group: "Navigation",
         action: () => setActiveView("mcp"),
       },
@@ -1403,6 +1621,7 @@ export default function Home() {
                   onRegenerate={handleRegenerate}
                   onEditResend={handleEditResend}
                   onForkMessage={handleForkMessage}
+                  onSavePlaybook={handleSaveAsPlaybook}
                   onUploadFile={handleUploadFile}
                   onUploadFiles={handleUploadFiles}
                   uploadQueue={uploadQueue}
@@ -1419,6 +1638,9 @@ export default function Home() {
                   onToggleDryRun={() => setDryRun((prev) => !prev)}
                   incognito={activeThreadIncognito}
                   onToggleIncognito={handleToggleIncognito}
+                  localOnly={activeThreadLocalOnly}
+                  llmStatus={llmStatus}
+                  onToggleLocalOnly={handleToggleLocalOnly}
                   onOpenMemory={handleOpenMemory}
                   onDeleteMemory={handleDeleteMemoryFromChat}
                   onCitationClick={handleCitationClick}
@@ -1520,8 +1742,21 @@ export default function Home() {
               <MemoryPage
                 dbProfiles={dbProfiles}
                 focusMemoryId={focusMemoryId}
-                onClearFocus={() => setFocusMemoryId(null)}
+                onClearFocus={handleClearFocus}
               />
+            </section>
+          ) : activeView === "playbooks" ? (
+            <section className="min-w-0 flex-1">
+              <PlaybooksPage
+                dbProfiles={dbProfiles}
+                focusPlaybookId={focusPlaybookId}
+                onClearFocus={handleClearPlaybookFocus}
+                onOpenThread={(tid) => openThread(tid)}
+              />
+            </section>
+          ) : activeView === "mcp" ? (
+            <section className="min-w-0 flex-1">
+              <McpRegistryPage />
             </section>
           ) : activeView === "settings" ? (
             <section className="min-w-0 flex-1">

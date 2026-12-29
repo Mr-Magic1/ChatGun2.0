@@ -10,6 +10,8 @@ logger = get_logger("node.summarize")
 
 
 async def summarize(state: ChatState) -> dict:
+    if state.get("incognito"):
+        return {}
     messages = state["messages"]
     cut = max(0, len(messages) - KEEP_MESSAGES)
     while cut < len(messages) and messages[cut].type != "human":

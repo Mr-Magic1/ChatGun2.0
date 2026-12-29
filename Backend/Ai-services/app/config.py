@@ -17,6 +17,22 @@ CHAT_MODEL = os.getenv("CHAT_MODEL", "gemini-3.5-flash-lite")
 EMBED_MODEL = os.getenv("EMBED_MODEL", "gemini-embedding-001")
 INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY", "")
 
+# Multi-provider Model Router & Local-Only Privacy Routing (Ollama / LM Studio)
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+OPENAI_CHAT_MODEL = os.getenv("OPENAI_CHAT_MODEL", "gpt-4o-mini").strip()
+OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "").strip()
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+ANTHROPIC_CHAT_MODEL = os.getenv("ANTHROPIC_CHAT_MODEL", "claude-3-5-haiku-latest").strip()
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
+OLLAMA_CHAT_MODEL = os.getenv("OLLAMA_CHAT_MODEL", "llama3.1:8b").strip()
+OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text").strip()
+LMSTUDIO_BASE_URL = os.getenv("LMSTUDIO_BASE_URL", "http://127.0.0.1:1234/v1").strip().rstrip("/")
+LMSTUDIO_CHAT_MODEL = os.getenv("LMSTUDIO_CHAT_MODEL", "local-model").strip()
+LMSTUDIO_EMBED_MODEL = os.getenv("LMSTUDIO_EMBED_MODEL", "nomic-embed-text").strip()
+LOCAL_DEFAULT_PROVIDER = os.getenv("LOCAL_DEFAULT_PROVIDER", "ollama").strip().lower()
+LOCAL_EMBED_PROVIDER = os.getenv("LOCAL_EMBED_PROVIDER", "ollama").strip().lower()
+
 # Short-term memory
 MAX_MESSAGES = 12        # summarize once the history grows past this
 KEEP_MESSAGES = 6        # most recent messages kept word for word

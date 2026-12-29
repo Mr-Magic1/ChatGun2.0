@@ -1,0 +1,43 @@
+name: ChatGun CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan repository for accidentally committed secrets
+        run: |
+          if git grep -nE '(AIza[0-9A-Za-z_-]{35}|ghp_[0-9A-Za-z]{30,}|github_pat_[0-9A-Za-z_]{30,}|xoxb-[0-9A-Za-z-]{20,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)' -- ':!*.md' ':!.github/workflows/ci.yml' ':!Backend/tests/*'; then
+            echo "ERROR: Potential secret detected in tracked files!"
+            exit 1
+          fi
+          echo "Secret scan clean."
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pytest pydantic python-dotenv requests mcp duckdb pandas openpyxl fastapi httpx langchain-core langchain-google-genai langchain-openai langchain-ollama chromadb
+      - run: pytest Backend/tests/test_chatgun.py -q

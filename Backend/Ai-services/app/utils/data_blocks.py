@@ -12,6 +12,9 @@ READ_ONLY_DB_TOOLS = frozenset(
         "distinct_values",
         "list_collections",
         "list_databases",
+        "query_sql_read_only",
+        "query_data_file",
+        "list_sql_tables",
     }
 )
 

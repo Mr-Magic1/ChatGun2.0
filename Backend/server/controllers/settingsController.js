@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import ai from "../services/aiService.js";
 import { getAuthMode } from "../services/authService.js";
 import { getStorageProvider } from "../services/storage.js";
 import * as vault from "../services/vault.js";
@@ -45,4 +46,16 @@ export async function saveVaultSecret(req, res) {
 export async function removeVaultSecret(req, res) {
   const result = await vault.deleteSecret(req.userId, req.params.keyName);
   res.json({ success: true, ...result });
+}
+
+export async function getLlmStatus(_req, res) {
+  try {
+    const { data } = await ai.get("/llm/status");
+    res.json({ success: true, ...data });
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      message: err?.message || "Could not reach AI service for LLM status.",
+    });
+  }
 }
