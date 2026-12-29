@@ -39,5 +39,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install pytest pydantic python-dotenv requests mcp duckdb pandas openpyxl fastapi httpx langchain-core langchain-google-genai langchain-openai langchain-ollama chromadb
+      - run: pip install pytest pydantic python-dotenv requests "mcp<2" langgraph pymongo google-genai duckdb pandas openpyxl fastapi httpx langchain-core langchain-google-genai langchain-openai langchain-ollama chromadb
       - run: pytest Backend/tests/test_chatgun.py -q

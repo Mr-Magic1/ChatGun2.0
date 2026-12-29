@@ -8,7 +8,7 @@ COPY . /app/Backend
 
 WORKDIR /app/Backend/Ai-services
 RUN if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; fi && \
-    pip install --no-cache-dir fastapi uvicorn pydantic python-dotenv requests mcp pymongo duckdb openpyxl pypdf python-docx python-pptx reportlab chromadb langgraph langchain-core langchain-google-genai langchain-openai langchain-ollama playwright pytest
+    pip install --no-cache-dir fastapi uvicorn pydantic python-dotenv requests "mcp<2" pymongo duckdb openpyxl pypdf python-docx python-pptx reportlab chromadb langgraph langchain-core langchain-google-genai langchain-openai langchain-ollama playwright pytest
 
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8000
